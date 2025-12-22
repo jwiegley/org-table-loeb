@@ -1,0 +1,27 @@
+* Version 9.8 (not released yet)
+** New features
+*** New Löb-based table formula evaluation engine
+
+A new table formula evaluation engine based on Löb's theorem is now
+available.  The new engine computes all table cells at once using lazy
+evaluation with automatic memoization, ensuring each cell is calculated
+exactly once regardless of how many other cells reference it.
+
+The new engine provides:
+- Automatic dependency resolution (no need for multiple recalculation passes)
+- Explicit cycle detection with clear error messages via Tarjan's SCC algorithm
+- Improved performance for large tables with complex interdependencies
+
+To use the new engine, set ~org-table-formula-engine~ to ~loeb~:
+
+#+begin_src emacs-lisp
+(setq org-table-formula-engine 'loeb)
+#+end_src
+
+The default value is ~classic~, which uses the traditional iterative
+evaluation that processes formulas cell by cell.
+
+The loeb engine is used when recalculating the entire table (with
+=C-u C-c C-c= or =C-u C-c *=).  Single-line recalculation continues to
+use the classic engine.
+
