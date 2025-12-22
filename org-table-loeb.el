@@ -55,7 +55,7 @@
   :group 'org-table
   :prefix "org-table-loeb-")
 
-(defcustom org-table-formula-engine 'classic
+(defcustom org-table-formula-engine 'loeb
   "The engine to use for evaluating table formulas.
 Possible values are:
 `classic'  The traditional iterative evaluation engine (default).

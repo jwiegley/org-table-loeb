@@ -1,0 +1,68 @@
+#+TITLE: org-table-loeb
+
+A Löb-based lazy evaluation engine for Org table formulas.
+
+This package provides an alternative calculation engine for Org mode tables
+that uses the [[https://github.com/quchen/articles/blob/master/loeb-moeb.md][Löb fixed-point combinator]] to automatically resolve cell
+dependencies, with memoization ensuring each cell computes exactly once. See
+my article on [[https://newartisans.com/2025/05/implementing-loeb-emacs-lisp/][Implementing Löb’s theorem in Emacs Lisp]] for more information
+specific to using this theorem in Emacs.
+
+* Features
+
+- *Automatic dependency resolution*: No need for multiple recalculation
+  passes—cells evaluate in the correct order automatically.
+
+- *Explicit cycle detection*: Circular references are detected before evaluation
+  using [[https://en.wikipedia.org/wiki/Tarjan%27s_strongly_connected_components_algorithm][Tarjan's algorithm]], with clear error messages identifying the
+  problematic cells.
+
+- *Memoized evaluation*: Each cell's formula evaluates at most once, regardless
+  of how many other cells reference it.
+
+* Installation
+
+#+begin_src emacs-lisp
+(require 'org-table-loeb)
+(org-table-loeb-install)
+#+end_src
+
+* Usage
+
+Enable the Löb engine:
+
+#+begin_src emacs-lisp
+(setq org-table-formula-engine 'loeb)
+#+end_src
+
+Or toggle interactively with =M-x org-table-loeb-mode=.
+
+Once enabled, recalculating an entire table (=C-u C-c C-c= or =C-u C-c *=) uses
+the Löb engine. Single-cell recalculation continues to use the classic engine.
+
+To revert to the classic engine:
+
+#+begin_src emacs-lisp
+(setq org-table-formula-engine 'classic)
+#+end_src
+
+* Example
+
+#+begin_src org
+| Student  | Maths | Physics | Mean |
+|----------+-------+---------+------|
+| Bertrand |    13 |       9 |   11 |
+| Henri    |    15 |      14 | 14.5 |
+| Arnold   |    17 |      13 |   15 |
+|----------+-------+---------+------|
+| Means    |    15 |      12 |      |
+,#+TBLFM: $4=vmean($2..$3)::@5$2=vmean(@2$2..@4$2)::@5$3=vmean(@2$3..@4$3)
+#+end_src
+
+With the Löb engine, all formulas resolve in a single pass with automatic
+dependency ordering.
+
+* License
+
+org-table-loeb is published under the [[https://www.gnu.org/licenses/gpl-3.0.html][GNU GPLv3 license]] or any later version,
+the same as GNU Emacs.
