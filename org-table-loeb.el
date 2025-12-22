@@ -48,6 +48,28 @@
 (require 'thunk)
 (require 'cl-lib)
 
+;;; Customization
+
+(defgroup org-table-loeb nil
+  "Löb-based lazy evaluation engine for Org table formulas."
+  :group 'org-table
+  :prefix "org-table-loeb-")
+
+(defcustom org-table-formula-engine 'classic
+  "The engine to use for evaluating table formulas.
+Possible values are:
+`classic'  The traditional iterative evaluation engine (default).
+           Evaluates formulas cell by cell.
+`loeb'     The Löb-based lazy evaluation engine.
+           Computes all cells at once with automatic dependency
+           resolution and memoization.  Provides explicit cycle
+           detection with clear error messages.  May be faster
+           for large tables with complex interdependencies."
+  :group 'org-table-loeb
+  :type '(choice
+          (const :tag "Classic iterative engine" classic)
+          (const :tag "Löb-based lazy evaluation" loeb)))
+
 ;;; Loeb Core Functions
 
 (defun org-table-loeb--matrix* (fs)
@@ -128,7 +150,8 @@ REF should be like \"@1$2\" for a field formula."
   "Build dependency graph from FORMULAS alist.
 FORMULAS is an alist of (target . formula-string).
 TARGET is either \"@R$C\" for field formulas or \"$C\" for column formulas.
-NROWS, NCOLS, and HLINE-POSITIONS provide table context for expanding special refs.
+NROWS, NCOLS, and HLINE-POSITIONS provide table context for expanding
+special refs.
 Returns an alist of ((row . col) . list-of-deps)."
   (let ((deps nil))
     (dolist (entry formulas)
@@ -228,15 +251,17 @@ Row numbers are 1-based and count only data rows (hlines don't count)."
         (cl-incf logical-row)))
     (nreverse hline-positions)))
 
-(defun org-table-loeb--expand-hline-refs (formula hline-positions current-row &optional current-col)
+(defun org-table-loeb--expand-hline-refs
+    (formula hline-positions current-row &optional current-col)
   "Expand hline references (@I, @II, etc.) in FORMULA.
 HLINE-POSITIONS is a list of logical row numbers where hlines occur.
 CURRENT-ROW is used for relative hline references like @-I.
 CURRENT-COL is used to add column specifiers to ranges that lack them.
 
 In ranges like @I..@II:
-- The START of a range means 'first row after that hline'
-- The END of a range means 'last row before that hline' (= the hline position)"
+- The START of a range means \"first row after that hline\"
+- The END of a range means \"last row before that hline\"
+  (= the hline position)"
   (let ((result formula)
         (case-fold-search nil))
     (save-match-data
@@ -334,7 +359,8 @@ Supports multiple < or > for offsets, e.g., @>> means second-to-last row."
                   (replace-match (format "%s%d" char n) t t result))))))
     result))
 
-(defun org-table-loeb--expand-relative-refs (formula current-row current-col nrows ncols)
+(defun org-table-loeb--expand-relative-refs
+    (formula current-row _current-col nrows _ncols)
   "Expand relative references (@0, @+N, @-N) in FORMULA.
 CURRENT-ROW and CURRENT-COL specify the evaluation context.
 NROWS and NCOLS are table dimensions."
@@ -377,7 +403,7 @@ NROWS and NCOLS are table dimensions."
 An alist with keys like :table-data, :named-fields, :constants, etc.")
 
 (defun org-table-loeb--substitute-refs (formula env)
-  "Substitute cell references in FORMULA with accessor calls.
+  "Substitute cell references in FORMULA with call to accessor.
 ENV contains the evaluation context.
 Returns a Lisp form that can be evaluated with the matrix bound to `--matrix--'."
   (let ((result formula)
@@ -430,8 +456,21 @@ Returns a Calc vector string like \"[val1, val2, val3]\"."
 
 (defun org-table-loeb--expand-rect-range (start-row start-col end-row end-col matrix row-map)
   "Expand a rectangular range from (START-ROW,START-COL) to (END-ROW,END-COL).
-ROW-MAP maps logical row numbers to matrix indices (0-based).
-Returns a Calc vector string."
+Iterates over all cells in the specified rectangular region of the
+table, forcing evaluation of any thunks and collecting the resulting
+values.
+
+START-ROW and END-ROW are logical row numbers (1-based) defining the vertical
+bounds.
+START-COL and END-COL are column numbers (1-based) defining the horizontal
+bounds.
+MATRIX is a list of rows, where each row is a list of thunks representing cell
+values.
+ROW-MAP is a hash table mapping logical row numbers to 0-based matrix indices.
+
+Returns a Calc vector string in the format \"[val1, val2, ...]\"
+containing all cell values from the rectangular region, ordered
+row-by-row from top-left to bottom-right."
   (let ((values nil))
     (cl-loop for r from start-row to end-row
              for matrix-idx = (gethash r row-map)
@@ -534,7 +573,7 @@ Returns a closure that takes the final matrix and returns the computed value."
 
 (defun org-table-loeb--make-lisp-evaluator (formula env)
   "Create evaluator function for Lisp FORMULA with ENV context.
-Lisp formulas start with '( and are evaluated directly."
+Lisp formulas start with \='( and are evaluated directly."
   (let* ((raw (substring formula 1)) ; Remove leading '
          (current-row (alist-get :current-row env 1))
          (current-col (alist-get :current-col env 1))
@@ -561,7 +600,7 @@ Lisp formulas start with '( and are evaluated directly."
          (format "#ERROR: %s" (error-message-string err)))))))
 
 (defun org-table-loeb--expand-formula-target (target env)
-  "Expand special references in formula TARGET.
+  "Expand special references in formula TARGET in environment ENV.
 TARGET is a string like \"@>$2\" or \"@I$3\".
 Returns the target with special refs expanded to absolute @R$C."
   (let ((result target)
@@ -628,7 +667,7 @@ TARGET is either \"@R$C\" for field formulas or \"$C\" for column formulas."
     (cons nrows ncols)))
 
 (defun org-table-loeb--build-row-map (table)
-  "Build a mapping from logical row numbers to matrix indices.
+  "Build mapping from logical row numbers to matrix indices for TABLE.
 Returns a hash table where keys are 1-based logical row numbers
 and values are 0-based matrix indices."
   (let ((row-map (make-hash-table :test 'equal))
@@ -691,10 +730,12 @@ Returns a new table with all formulas evaluated."
       (org-table-loeb--matrix closure-matrix))))
 
 ;;;###autoload
-(defun org-table-recalculate-loeb ()
+(defun org-table-recalculate-loeb (&optional noalign)
   "Recalculate the current table using loeb-based evaluation.
 This is an alternative to `org-table-recalculate' that uses
-lazy evaluation and automatic memoization for efficiency."
+lazy evaluation and automatic memoization for efficiency.
+
+If NOALIGN is non-nil, do not re-align the table after recalculation."
   (interactive)
   ;; If on a TBLFM line, move up to the table first
   (beginning-of-line)
@@ -726,7 +767,8 @@ lazy evaluation and automatic memoization for efficiency."
           (goto-char beg)
           (delete-region beg end)
           (org-table-loeb--render-table result)
-          (org-table-align))
+          (unless noalign
+            (org-table-align)))
         (message "Table recalculated using loeb")))))
 
 (defun org-table-loeb--render-table (table)
@@ -739,6 +781,63 @@ lazy evaluation and automatic memoization for efficiency."
         (insert " " (or cell "") " |"))
       (insert "\n"))))
 
-(provide 'org-table-loeb)
+;;; Integration via Advice
 
+(declare-function org-table-analyze "org-table" ())
+(defvar org-recalc-commands)
+
+(defun org-table-loeb--recalculate-advice (orig-fn &optional all noalign)
+  "Dispatch to loeb engine when `org-table-formula-engine' is `loeb'.
+ORIG-FN is the original `org-table-recalculate' function.
+ALL and NOALIGN are passed through as in `org-table-recalculate'.
+
+When `org-table-formula-engine' is `loeb' and ALL is non-nil (but not
+`iterate' or \\='(16)), this advice intercepts the call and uses the
+loeb-based evaluation engine instead of the classic iterative engine."
+  (if (and (eq org-table-formula-engine 'loeb)
+           all
+           (not (or (eq all 'iterate) (equal all '(16)))))
+      ;; Loeb engine path
+      (progn
+        ;; Replicate preamble from org-table-recalculate
+        (unless (memq this-command org-recalc-commands)
+          (push this-command org-recalc-commands))
+        (unless (org-at-table-p)
+          (user-error "Not at a table"))
+        ;; Analyze table structure (required for org-table metadata)
+        (org-table-analyze)
+        ;; Dispatch to loeb engine
+        (org-table-recalculate-loeb noalign))
+    ;; Classic engine path - call original
+    (funcall orig-fn all noalign)))
+
+;;;###autoload
+(defun org-table-loeb-mode (&optional arg)
+  "Toggle the use of the loeb engine for Org table recalculation.
+With a prefix ARG, enable loeb engine if ARG is positive, disable otherwise.
+
+When enabled, `org-table-recalculate' with a prefix argument (recalculate
+all) will use the loeb-based lazy evaluation engine instead of the classic
+iterative engine."
+  (interactive "P")
+  (setq org-table-formula-engine
+        (if (if arg
+                (> (prefix-numeric-value arg) 0)
+              (eq org-table-formula-engine 'classic))
+            'loeb
+          'classic))
+  (message "Org table formula engine: %s"
+           (if (eq org-table-formula-engine 'loeb)
+               "loeb (lazy evaluation)"
+             "classic (iterative)")))
+
+;;;###autoload
+(defun org-table-loeb-install ()
+  "Install advice to enable Loeb evaluation in Org tables.
+This adds around-advice to `org-table-recalculate' that enables
+cells to reference other cells' formulas rather than just their values."
+  (advice-add 'org-table-recalculate
+              :around #'org-table-loeb--recalculate-advice))
+
+(provide 'org-table-loeb)
 ;;; org-table-loeb.el ends here
