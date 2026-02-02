@@ -123,21 +123,98 @@ Returns a flat list of values, skipping hlines."
 
 ;;; Dependency Graph and Cycle Detection
 
-(defun org-table-loeb--parse-refs (formula)
+(defun org-table-loeb--parse-refs (formula &optional current-row current-col)
   "Parse cell references from FORMULA string.
 Returns a list of (row . col) pairs for absolute references.
-Handles @R$C, $C (column-only), and @R (row-only) syntax."
+Handles @R$C, @R1$C1..@R2$C2 ranges, $C (column-only), @R (row-only),
+$N..$M (column ranges), and mixed patterns.
+
+CURRENT-ROW and CURRENT-COL provide context for resolving standalone
+$C and @R references respectively. Without these contexts, such
+references produce no refs."
   (let ((refs nil)
+        (matched-positions nil)  ; List of (start . end) ranges already matched
         (case-fold-search nil))
-    ;; Match @R$C patterns (absolute cell references)
     (save-match-data
+      ;; 1. Match @R1$C1..@R2$C2 range patterns FIRST
+      (let ((pos 0))
+        (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\$\\([0-9]+\\)"
+                             formula pos)
+          (let ((r1 (string-to-number (match-string 1 formula)))
+                (c1 (string-to-number (match-string 2 formula)))
+                (r2 (string-to-number (match-string 3 formula)))
+                (c2 (string-to-number (match-string 4 formula))))
+            ;; Expand rectangular range to individual cells
+            (cl-loop for r from r1 to r2
+                     do (cl-loop for c from c1 to c2
+                                 do (push (cons r c) refs)))
+            ;; Track this position as matched
+            (push (cons (match-beginning 0) (match-end 0)) matched-positions)
+            (setq pos (match-end 0)))))
+
+      ;; 2. Match $N..$M column-range patterns (not preceded by @digits)
+      (when current-row
+        (let ((pos 0))
+          (while (string-match "\\(?:^\\|[^0-9]\\)\\(\\$\\([0-9]+\\)\\.\\.\\$\\([0-9]+\\)\\)"
+                               formula pos)
+            (let ((c1 (string-to-number (match-string 2 formula)))
+                  (c2 (string-to-number (match-string 3 formula)))
+                  (match-start (match-beginning 1)))
+              ;; Expand to (current-row . c) for each column
+              (cl-loop for c from c1 to c2
+                       do (push (cons current-row c) refs))
+              ;; Track this position as matched
+              (push (cons match-start (match-end 1)) matched-positions)
+              (setq pos (match-end 0))))))
+
+      ;; 3. Match individual @R$C patterns (skip already-matched positions)
       (let ((pos 0))
         (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)" formula pos)
-          (push (cons (string-to-number (match-string 1 formula))
-                      (string-to-number (match-string 2 formula)))
-                refs)
-          (setq pos (match-end 0)))))
-    (nreverse refs)))
+          (let ((match-start (match-beginning 0))
+                (match-end (match-end 0)))
+            ;; Only add if not already matched by a range pattern
+            (unless (cl-some (lambda (range)
+                               (and (>= match-start (car range))
+                                    (<= match-end (cdr range))))
+                             matched-positions)
+              (push (cons (string-to-number (match-string 1 formula))
+                          (string-to-number (match-string 2 formula)))
+                    refs))
+            (setq pos match-end))))
+
+      ;; 4. Match standalone $C patterns (not part of @R$C or $N..$M)
+      (when current-row
+        (let ((pos 0))
+          (while (string-match "\\(?:^\\|[^@0-9]\\)\\$\\([0-9]+\\)\\(?:[^.]\\|$\\)"
+                               formula pos)
+            (let ((match-start (match-beginning 0))
+                  (match-end (match-end 0))
+                  (col (string-to-number (match-string 1 formula))))
+              ;; Check if this $C is not part of an already-matched pattern
+              (unless (cl-some (lambda (range)
+                                 (and (>= match-start (car range))
+                                      (<= match-end (cdr range))))
+                               matched-positions)
+                (push (cons current-row col) refs))
+              (setq pos (1+ (match-beginning 0)))))))
+
+      ;; 5. Match standalone @R patterns (not followed by $)
+      (when current-col
+        (let ((pos 0))
+          (while (string-match "@\\([0-9]+\\)\\($\\|[^$]\\)" formula pos)
+            (let ((match-start (match-beginning 0))
+                  (match-end (match-end 1))  ; End of @R, not including the lookahead
+                  (row (string-to-number (match-string 1 formula))))
+              ;; Check if this @R is not part of an already-matched pattern
+              (unless (cl-some (lambda (range)
+                                 (and (>= match-start (car range))
+                                      (<= match-end (cdr range))))
+                               matched-positions)
+                (push (cons row current-col) refs))
+              (setq pos (match-end 1)))))))
+
+    ;; Remove duplicates and return in original order
+    (delete-dups (nreverse refs))))
 
 (defun org-table-loeb--parse-cell-ref (ref)
   "Parse cell reference REF string into (row . col) or nil.
@@ -146,36 +223,66 @@ REF should be like \"@1$2\" for a field formula."
     (cons (string-to-number (match-string 1 ref))
           (string-to-number (match-string 2 ref)))))
 
-(defun org-table-loeb--build-deps (formulas nrows ncols hline-positions)
+(defun org-table-loeb--build-deps (formulas nrows ncols hline-positions &optional row-map)
   "Build dependency graph from FORMULAS alist.
 FORMULAS is an alist of (target . formula-string).
 TARGET is either \"@R$C\" for field formulas or \"$C\" for column formulas.
 NROWS, NCOLS, and HLINE-POSITIONS provide table context for expanding
 special refs.
+ROW-MAP is optional hash table mapping logical row numbers to matrix indices.
 Returns an alist of ((row . col) . list-of-deps)."
   (let ((deps nil))
     (dolist (entry formulas)
       (let* ((target (car entry))
              (formula (cdr entry))
-             ;; Parse target - only handle @R$C for now
+             ;; Parse target - try @R$C first
              (cell (org-table-loeb--parse-cell-ref target)))
-        ;; Only process field formulas (not column formulas) for dependency analysis
-        (when cell
+        (cond
+         ;; Field formula: @R$C
+         (cell
           (let* ((current-row (car cell))
                  (current-col (cdr cell))
                  ;; Build minimal env for preprocessing
-                 (env (list (cons :current-row current-row)
-                            (cons :current-col current-col)
-                            (cons :nrows nrows)
-                            (cons :ncols ncols)
-                            (cons :hline-positions hline-positions)))
+                 (env (append
+                       (list (cons :current-row current-row)
+                             (cons :current-col current-col)
+                             (cons :nrows nrows)
+                             (cons :ncols ncols)
+                             (cons :hline-positions hline-positions))
+                       (when row-map
+                         (list (cons :row-map row-map)))))
                  ;; Expand special references before parsing dependencies
                  (expanded-formula
                   (condition-case nil
                       (org-table-loeb--preprocess-formula formula env)
                     (error formula))) ; If preprocessing fails, use original
-                 (cell-deps (org-table-loeb--parse-refs expanded-formula)))
-            (push (cons cell cell-deps) deps)))))
+                 (cell-deps (org-table-loeb--parse-refs expanded-formula
+                                                        current-row
+                                                        current-col)))
+            (push (cons cell cell-deps) deps)))
+         ;; Column formula: $C
+         ((string-match "\\$\\([0-9]+\\)" target)
+          (let ((target-col (string-to-number (match-string 1 target))))
+            ;; Apply column formula to each data row
+            (dotimes (row nrows)
+              (let* ((current-row (1+ row)) ; 1-based
+                     (current-col target-col)
+                     (env (append
+                           (list (cons :current-row current-row)
+                                 (cons :current-col current-col)
+                                 (cons :nrows nrows)
+                                 (cons :ncols ncols)
+                                 (cons :hline-positions hline-positions))
+                           (when row-map
+                             (list (cons :row-map row-map)))))
+                     (expanded-formula
+                      (condition-case nil
+                          (org-table-loeb--preprocess-formula formula env)
+                        (error formula)))
+                     (cell-deps (org-table-loeb--parse-refs expanded-formula
+                                                            current-row
+                                                            current-col)))
+                (push (cons (cons current-row current-col) cell-deps) deps))))))))
     deps))
 
 (defun org-table-loeb--tarjan-scc (graph nodes)
@@ -273,6 +380,24 @@ Row numbers are 1-based and count only data rows (hlines don't count)."
           (push logical-row hline-positions)
         (cl-incf logical-row)))
     (nreverse hline-positions)))
+
+;; Hline Reference Semantics:
+;;
+;; @I, @II, @III - Refer to the Nth hline in the table. In formula
+;; context, this resolves to the first data row AFTER that hline
+;; (position + 1), since hlines themselves are not data rows.
+;; This matches the practical behavior of the classic org-table engine.
+;;
+;; In ranges @I..@II:
+;;   Start (@I) = first row AFTER the hline (position + 1)
+;;   End (@II) = last row BEFORE the hline (= hline position, no +1)
+;; This correctly captures "all data rows between two hlines".
+;;
+;; @-I, @-II - Relative hlines: find the Nth hline BEFORE the
+;; current row. Signals error if no such hline exists.
+;;
+;; @I+N - Offset from hline: row (hline_position + 1 + N).
+;; @I-N is also supported for negative offsets.
 
 (defun org-table-loeb--expand-hline-refs
     (formula hline-positions current-row &optional current-col)
@@ -383,8 +508,8 @@ Supports multiple < or > for offsets, e.g., @>> means second-to-last row."
     result))
 
 (defun org-table-loeb--expand-relative-refs
-    (formula current-row _current-col nrows _ncols)
-  "Expand relative references (@0, @+N, @-N) in FORMULA.
+    (formula current-row current-col nrows ncols)
+  "Expand relative references (@0, @+N, @-N, $0, $+N, $-N) in FORMULA.
 CURRENT-ROW and CURRENT-COL specify the evaluation context.
 NROWS and NCOLS are table dimensions."
   (let ((result formula)
@@ -416,6 +541,29 @@ NROWS and NCOLS are table dimensions."
             (setq result
                   (concat (substring result 0 match-start)
                           (format "@%d" target-row)
+                          (substring result (+ match-start match-len)))))))
+      ;; Replace $0 with current column number
+      ;; Match $0 followed by non-digit or end of string
+      (while (string-match "\\$0\\(?:[^0-9]\\|$\\)" result)
+        (let ((match-start (match-beginning 0)))
+          (setq result
+                (concat (substring result 0 match-start)
+                        (format "$%d" current-col)
+                        (substring result (+ match-start 2))))))
+      ;; Replace $+N and $-N with absolute column numbers
+      (while (string-match "\\$\\([+-]\\)\\([0-9]+\\)\\(?:[^0-9]\\|$\\)" result)
+        (let* ((sign (match-string 1 result))
+               (num (match-string 2 result))
+               (offset (string-to-number (concat sign num)))
+               (target-col (+ current-col offset))
+               (match-start (match-beginning 0))
+               (match-len (+ 1 (length sign) (length num))))
+          (if (or (< target-col 1) (> target-col ncols))
+              (error "Relative column reference $%+d from column %d points outside table"
+                     offset current-col)
+            (setq result
+                  (concat (substring result 0 match-start)
+                          (format "$%d" target-col)
                           (substring result (+ match-start match-len))))))))
     result))
 
@@ -507,21 +655,30 @@ Returns alist with keys like (:keep-empty t) (:format-string \"%.2f\")."
             (cl-incf pos)))))
     (nreverse flags)))
 
-(defun org-table-loeb--handle-empty-value (value flags)
-  "Handle empty VALUE string according to FLAGS.
+(defun org-table-loeb--handle-empty-value (value flags &optional formula-type)
+  "Handle empty VALUE string according to FLAGS and FORMULA-TYPE.
 FLAGS is an alist from `org-table-loeb--parse-format-flags'.
+FORMULA-TYPE is either `calc' (default) or `lisp'.
 Returns:
-  - \"nan\" if value is empty and :keep-empty flag is set
-  - \"0\" if value is empty and :force-numbers flag is set (or no :keep-empty)
+  For Calc formulas:
+  - \"nan\" if empty and :keep-empty flag is set
+  - \"0\" if empty otherwise
+  For Lisp formulas:
+  - \"\" (empty string) if empty, unless :force-numbers is set
+  - \"0\" if empty and :force-numbers flag is set
   - original VALUE otherwise"
   (if (and (stringp value)
            (or (string-empty-p value)
                (not (string-match-p "\\S-" value))))
-      (cond
-       ((alist-get :keep-empty flags) "nan")
-       ((or (alist-get :force-numbers flags)
-            (not (alist-get :keep-empty flags))) "0")
-       (t value))
+      (if (eq formula-type 'lisp)
+          ;; Lisp formula empty handling
+          (cond
+           ((alist-get :force-numbers flags) "0")
+           (t ""))
+        ;; Calc formula empty handling (default)
+        (cond
+         ((alist-get :keep-empty flags) "nan")
+         (t "0")))
     value))
 
 (cl-defun org-table-loeb--format-result (result flags)
@@ -534,6 +691,12 @@ Returns formatted string."
       ;; Handle literal flag (return as-is)
       (when (alist-get :literal flags)
         (cl-return-from org-table-loeb--format-result value))
+
+      ;; Apply time formatting (convert seconds back to time string)
+      (when-let ((time-flag (or (and (alist-get :time-hhmm flags) :time-hhmm)
+                                (and (alist-get :time-hhmmss flags) :time-hhmmss)
+                                (and (alist-get :time-format flags) :time-format))))
+        (setq value (org-table-loeb--seconds-to-time value time-flag)))
 
       ;; Apply printf-style formatting
       (when-let ((printf-fmt (alist-get :printf-format flags)))
@@ -564,6 +727,57 @@ Returns formatted string."
 
       ;; Return formatted value
       value)))
+
+(defun org-table-loeb--coerce-lisp-value (value flags)
+  "Coerce cell VALUE for use in a Lisp formula according to FLAGS.
+With :force-numbers flag, convert to number (non-numeric becomes 0).
+With :literal flag, return value as-is.
+Default: return value as string."
+  (cond
+   ((alist-get :force-numbers flags)
+    (if (and (stringp value)
+             (not (string-empty-p value))
+             (string-match-p "\\`-?[0-9]*\\.?[0-9]+\\(?:[eE][+-]?[0-9]+\\)?\\'" value))
+        (string-to-number value)
+      0))
+   (t value)))
+
+(defun org-table-loeb--time-to-seconds (time-str)
+  "Convert TIME-STR in HH:MM or HH:MM:SS format to total seconds.
+Returns the number as a string for use in calc expressions.
+Non-time strings are returned unchanged."
+  (cond
+   ((string-match "\\`\\(-?\\)\\([0-9]+\\):\\([0-9]+\\):\\([0-9]+\\)\\'" time-str)
+    (let ((sign (if (string= (match-string 1 time-str) "-") -1 1))
+          (h (string-to-number (match-string 2 time-str)))
+          (m (string-to-number (match-string 3 time-str)))
+          (s (string-to-number (match-string 4 time-str))))
+      (number-to-string (* sign (+ (* h 3600) (* m 60) s)))))
+   ((string-match "\\`\\(-?\\)\\([0-9]+\\):\\([0-9]+\\)\\'" time-str)
+    (let ((sign (if (string= (match-string 1 time-str) "-") -1 1))
+          (h (string-to-number (match-string 2 time-str)))
+          (m (string-to-number (match-string 3 time-str))))
+      (number-to-string (* sign (+ (* h 3600) (* m 60))))))
+   (t time-str)))
+
+(defun org-table-loeb--seconds-to-time (seconds-str format-flag)
+  "Convert SECONDS-STR to time format based on FORMAT-FLAG.
+FORMAT-FLAG is one of :time-format (auto), :time-hhmmss, :time-hhmm."
+  (let* ((total (round (string-to-number seconds-str)))
+         (sign (if (< total 0) "-" ""))
+         (total (abs total))
+         (h (/ total 3600))
+         (m (/ (mod total 3600) 60))
+         (s (mod total 60)))
+    (cond
+     ((eq format-flag :time-hhmm)
+      (format "%s%d:%02d" sign h m))
+     ((eq format-flag :time-hhmmss)
+      (format "%s%d:%02d:%02d" sign h m s))
+     (t ; :time-format - use HH:MM if seconds=0, else HH:MM:SS
+      (if (zerop s)
+          (format "%s%d:%02d" sign h m)
+        (format "%s%d:%02d:%02d" sign h m s))))))
 
 ;;; Formula Evaluation
 
@@ -596,6 +810,41 @@ Returns a Lisp form (as a list structure, not a string) that can be evaluated."
                   (replace-match
                    (format "(org-table-loeb--get %d %s the-matrix the-row-map)"
                            current-row col)
+                   t t result))))))
+    result))
+
+(defun org-table-loeb--substitute-refs-lisp (formula env flags)
+  "Substitute cell references in FORMULA for Lisp evaluation.
+ENV contains the evaluation context. FLAGS is parsed format flags.
+With N flag: refs are wrapped to convert to numbers.
+Default/L flag: refs return string values."
+  (let ((result formula)
+        (force-numbers (alist-get :force-numbers flags))
+        (case-fold-search nil))
+    ;; Replace @R$C with get call, optionally wrapped for numeric coercion
+    (save-match-data
+      (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)" result)
+        (let ((row (match-string 1 result))
+              (col (match-string 2 result)))
+          (setq result
+                (replace-match
+                 (if force-numbers
+                     (format "(org-table-loeb--coerce-lisp-value (org-table-loeb--get %s %s the-matrix the-row-map) the-format-flags)"
+                             row col)
+                   (format "(org-table-loeb--get %s %s the-matrix the-row-map)" row col))
+                 t t result)))))
+    ;; Replace $C (column reference in current row context)
+    (let ((current-row (alist-get :current-row env 1)))
+      (save-match-data
+        (while (string-match "\\$\\([0-9]+\\)" result)
+          (let ((col (match-string 1 result)))
+            (setq result
+                  (replace-match
+                   (if force-numbers
+                       (format "(org-table-loeb--coerce-lisp-value (org-table-loeb--get %d %s the-matrix the-row-map) the-format-flags)"
+                               current-row col)
+                     (format "(org-table-loeb--get %d %s the-matrix the-row-map)"
+                             current-row col))
                    t t result))))))
     result))
 
@@ -649,6 +898,52 @@ row-by-row from top-left to bottom-right."
                            do (push (thunk-force (nth (1- c) matrix-row)) values))))
     (format "[%s]" (mapconcat #'identity (nreverse values) ", "))))
 
+(defun org-table-loeb--expand-col-range-lisp (start-col end-col row matrix row-map)
+  "Expand a column range to a Lisp list of string values.
+START-COL and END-COL are 1-based column numbers.
+ROW is the 1-based logical row number.
+MATRIX is the full table matrix.
+ROW-MAP maps logical row numbers to matrix indices.
+Like `org-table-loeb--expand-col-range' but returns a list, not a Calc vector."
+  (let ((values nil)
+        (matrix-idx (gethash row row-map)))
+    (when matrix-idx
+      (let ((matrix-row (nth matrix-idx matrix)))
+        (cl-loop for c from start-col to end-col
+                 do (push (thunk-force (nth (1- c) matrix-row)) values))))
+    (nreverse values)))
+
+(defun org-table-loeb--expand-row-range-lisp (start-row end-row col matrix row-map)
+  "Expand a row range to a Lisp list of string values.
+START-ROW and END-ROW are 1-based logical row numbers.
+COL is the 1-based column number.
+MATRIX is the full table matrix.
+ROW-MAP maps logical row numbers to matrix indices.
+Like `org-table-loeb--expand-row-range' but returns a list, not a Calc vector."
+  (let ((values nil))
+    (cl-loop for r from start-row to end-row
+             for matrix-idx = (gethash r row-map)
+             when matrix-idx
+             do (let ((matrix-row (nth matrix-idx matrix)))
+                  (push (thunk-force (nth (1- col) matrix-row)) values)))
+    (nreverse values)))
+
+(defun org-table-loeb--expand-rect-range-lisp (start-row start-col end-row end-col matrix row-map)
+  "Expand a rectangular range to a Lisp list of string values.
+START-ROW through END-ROW are 1-based logical row numbers.
+START-COL through END-COL are 1-based column numbers.
+MATRIX is the full table matrix.
+ROW-MAP maps logical row numbers to matrix indices.
+Like `org-table-loeb--expand-rect-range' but returns a list, not a Calc vector."
+  (let ((values nil))
+    (cl-loop for r from start-row to end-row
+             for matrix-idx = (gethash r row-map)
+             when matrix-idx
+             do (let ((matrix-row (nth matrix-idx matrix)))
+                  (cl-loop for c from start-col to end-col
+                           do (push (thunk-force (nth (1- c) matrix-row)) values))))
+    (nreverse values)))
+
 (defun org-table-loeb--substitute-ranges (formula current-row)
   "Substitute range references in FORMULA.
 CURRENT-ROW is used for column-only ranges.
@@ -682,6 +977,50 @@ Handles: @R$C..@R$C (rect), $C..$C (cols in row), @R$C..@R$C (rows in col)."
                  t t result)))))
     result))
 
+(defun org-table-loeb--substitute-ranges-lisp (formula current-row flags)
+  "Substitute range references in FORMULA for Lisp evaluation.
+CURRENT-ROW is used for column-only ranges.
+FLAGS is the parsed format flags alist.
+Produces Lisp list expressions instead of Calc vector strings."
+  (let ((result formula)
+        (force-numbers (alist-get :force-numbers flags)))
+    (save-match-data
+      ;; Handle @R1$C1..@R2$C2 (rectangular range)
+      (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\$\\([0-9]+\\)" result)
+        (let ((r1 (match-string 1 result))
+              (c1 (match-string 2 result))
+              (r2 (match-string 3 result))
+              (c2 (match-string 4 result)))
+          (setq result
+                (replace-match
+                 (if (string= c1 c2)
+                     ;; Same column = row range
+                     (if force-numbers
+                         (format "(mapcar (lambda (v) (org-table-loeb--coerce-lisp-value v the-format-flags)) (org-table-loeb--expand-row-range-lisp %s %s %s the-matrix the-row-map))"
+                                 r1 r2 c1)
+                       (format "(org-table-loeb--expand-row-range-lisp %s %s %s the-matrix the-row-map)"
+                               r1 r2 c1))
+                   ;; Different columns = rectangular range
+                   (if force-numbers
+                       (format "(mapcar (lambda (v) (org-table-loeb--coerce-lisp-value v the-format-flags)) (org-table-loeb--expand-rect-range-lisp %s %s %s %s the-matrix the-row-map))"
+                               r1 c1 r2 c2)
+                     (format "(org-table-loeb--expand-rect-range-lisp %s %s %s %s the-matrix the-row-map)"
+                             r1 c1 r2 c2)))
+                 t t result))))
+      ;; Handle $N..$M (column range in current row)
+      (while (string-match "\\$\\([0-9]+\\)\\.\\.\\$\\([0-9]+\\)" result)
+        (let ((start-col (match-string 1 result))
+              (end-col (match-string 2 result)))
+          (setq result
+                (replace-match
+                 (if force-numbers
+                     (format "(mapcar (lambda (v) (org-table-loeb--coerce-lisp-value v the-format-flags)) (org-table-loeb--expand-col-range-lisp %s %s %d the-matrix the-row-map))"
+                             start-col end-col current-row)
+                   (format "(org-table-loeb--expand-col-range-lisp %s %s %d the-matrix the-row-map)"
+                           start-col end-col current-row))
+                 t t result)))))
+    result))
+
 (defun org-table-loeb--preprocess-formula (formula env)
   "Preprocess FORMULA by expanding all special references.
 ENV contains evaluation context including :current-row, :current-col,
@@ -690,10 +1029,10 @@ Returns formula with special references expanded to absolute @R$C form.
 
 Processing order:
 1. Convert Excel-style refs (A3 -> @3$1) if enabled
-2. Expand remote references (remote(table, ref))
-3. Substitute named fields ($NAME, @NAME)
-4. Expand hline references (@I, @II, @-I)
-5. Expand first/last references (@<, @>, $<, $>)
+2. Substitute named fields ($NAME, @NAME)
+3. Expand first/last references (@<, @>, $<, $>)
+4. Expand remote references (remote(table, ref))
+5. Expand hline references (@I, @II, @-I)
 6. Expand relative references (@+N, @-N)"
   (let* ((current-row (alist-get :current-row env 1))
          (current-col (alist-get :current-col env 1))
@@ -706,19 +1045,19 @@ Processing order:
     (when (and (boundp 'org-table-use-standard-references)
                org-table-use-standard-references)
       (setq result (org-table-convert-refs-to-rc result)))
-    ;; Step 2: Expand remote references
-    (setq result (org-table-loeb--expand-remote-refs result))
-    ;; Step 3: Substitute named fields
+    ;; Step 2: Substitute named fields
     ;; This uses org-table-column-names and org-table-local-parameters
     ;; which are set by org-table-analyze
     ;; Only call if org-table-column-name-regexp is set (i.e., table was analyzed)
     (when (bound-and-true-p org-table-column-name-regexp)
       (setq result (org-table-formula-substitute-names result)))
-    ;; Step 4: Expand hline references (@I, @II, @-I)
+    ;; Step 3: Expand first/last references (@<, @>, $<, $>)
+    (setq result (org-table-loeb--expand-first-last-refs result nrows ncols))
+    ;; Step 4: Expand remote references
+    (setq result (org-table-loeb--expand-remote-refs result))
+    ;; Step 5: Expand hline references (@I, @II, @-I)
     ;; Pass current-col so ranges without column specifiers get the target column
     (setq result (org-table-loeb--expand-hline-refs result hline-positions current-row current-col))
-    ;; Step 5: Expand first/last references (@<, @>, $<, $>)
-    (setq result (org-table-loeb--expand-first-last-refs result nrows ncols))
     ;; Step 6: Expand relative references (@+N, @-N)
     (setq result (org-table-loeb--expand-relative-refs result current-row current-col nrows ncols))
     result))
@@ -733,6 +1072,9 @@ Returns a closure that takes the final matrix and returns the computed value."
          (formula-part (car parsed))
          (format-spec (cdr parsed))
          (format-flags (org-table-loeb--parse-format-flags format-spec))
+         (has-time-flags (or (alist-get :time-format format-flags)
+                             (alist-get :time-hhmmss format-flags)
+                             (alist-get :time-hhmm format-flags)))
          ;; First preprocess special refs, then expand ranges, then substitute cell refs
          (preprocessed (org-table-loeb--preprocess-formula formula-part env))
          (with-ranges (org-table-loeb--substitute-ranges preprocessed current-row))
@@ -754,6 +1096,9 @@ Returns a closure that takes the final matrix and returns the computed value."
                                       (eval (read expr) t))))
                         ;; Handle empty values according to format flags
                         (setq value (org-table-loeb--handle-empty-value value format-flags))
+                        ;; Convert time values to seconds when time flags are set
+                        (when has-time-flags
+                          (setq value (org-table-loeb--time-to-seconds value)))
                         (replace-match (format "%s" value) t t)))
                     (buffer-string)))
                  (result (calc-eval refs-resolved)))
@@ -783,14 +1128,15 @@ Lisp formulas start with \='( and are evaluated directly."
                          "@#" (number-to-string current-row) raw)))
          ;; Preprocess special references
          (preprocessed (org-table-loeb--preprocess-formula with-row-col env))
-         (substituted (org-table-loeb--substitute-refs preprocessed env))
+         (with-ranges (org-table-loeb--substitute-ranges-lisp preprocessed current-row format-flags))
+         (substituted (org-table-loeb--substitute-refs-lisp with-ranges env format-flags))
          (the-row-map (alist-get :row-map env)))
     ;; Return a closure that captures the-row-map and format-flags lexically
     (lambda (the-matrix)
       (condition-case err
           ;; Use cl-progv to establish lexical bindings for evaluation
-          (let ((result (format "%s" (cl-progv '(the-matrix the-row-map)
-                                         (list the-matrix the-row-map)
+          (let ((result (format "%s" (cl-progv '(the-matrix the-row-map the-format-flags)
+                                         (list the-matrix the-row-map format-flags)
                                        (eval (read substituted) t)))))
             ;; Apply formatting to result
             (org-table-loeb--format-result result format-flags))
@@ -900,7 +1246,7 @@ Returns a new table with all formulas evaluated."
                      (cons :hline-positions hline-positions))
                (or env nil)))
          ;; Build dependency graph for cycle detection
-         (deps (org-table-loeb--build-deps formulas-alist nrows ncols hline-positions))
+         (deps (org-table-loeb--build-deps formulas-alist nrows ncols hline-positions row-map))
          (cycles (org-table-loeb--detect-cycles deps)))
 
     ;; Check for cycles
