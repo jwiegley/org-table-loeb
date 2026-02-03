@@ -424,14 +424,15 @@ D depends on B and C, which both depend on A."
   (should-error (org-table-loeb--expand-relative-refs "$+5" 1 1 5 5)))
 
 (ert-deftest test-org-table-loeb/recalculate-dollar-zero ()
-  "Test $0 in full recalculation."
-  ;; Cell formula using $0 to reference current column's neighbors
-  (let* ((table '(("5" "10" "20" "")))
-         ;; At @1$4: $0-2 = $2 (10), $0-1 = $3 (20)
-         (formulas '(("@1$4" . "$0-2+$0-1")))
-         (result (org-table-loeb-recalculate table formulas)))
-    ;; $0 at col 4: $0-2=$2=10, $0-1=$3=20, sum=30
-    (should (equal (nth 3 (nth 0 result)) "30"))))
+  "Test $0 in full recalculation.
+In Org, $0 refers to the current cell's value, creating a self-reference.
+The loeb engine correctly detects this as a circular dependency."
+  ;; $0 is expanded to $4 at column 4, creating a self-reference
+  (should-error
+   (let* ((table '(("5" "10" "20" "")))
+          (formulas '(("@1$4" . "$0-2+$0-1"))))
+     (org-table-loeb-recalculate table formulas))
+   :type 'user-error))
 
 (ert-deftest test-org-table-loeb/expand-hline-refs ()
   "Test @I, @II (hline position) references."
@@ -862,54 +863,59 @@ Order should be:
   (should (equal (org-table-loeb--time-to-seconds "hello") "hello")))
 
 (ert-deftest test-org-table-loeb/seconds-to-time ()
-  "Test seconds-to-time formatting."
-  ;; t flag (auto): HH:MM when no seconds, HH:MM:SS otherwise
-  (should (equal (org-table-loeb--seconds-to-time "7200" :time-format) "2:00"))
-  (should (equal (org-table-loeb--seconds-to-time "7261" :time-format) "2:01:01"))
-  ;; T flag: always HH:MM:SS
-  (should (equal (org-table-loeb--seconds-to-time "7200" :time-hhmmss) "2:00:00"))
-  ;; U flag: always HH:MM
-  (should (equal (org-table-loeb--seconds-to-time "7200" :time-hhmm) "2:00"))
+  "Test seconds-to-time formatting.
+With Org loaded, org-table-duration-custom-format defaults to \\='hours
+and org-table-duration-hour-zero-padding defaults to t."
+  ;; t flag: uses org-table-duration-custom-format (defaults to 'hours = decimal)
+  (should (equal (org-table-loeb--seconds-to-time "7200" :time-format) "2.00"))
+  (should (equal (org-table-loeb--seconds-to-time "7261" :time-format) "2.02"))
+  ;; T flag: always HH:MM:SS (zero-padded by default with Org loaded)
+  (should (equal (org-table-loeb--seconds-to-time "7200" :time-hhmmss) "02:00:00"))
+  ;; U flag: always HH:MM (zero-padded by default with Org loaded)
+  (should (equal (org-table-loeb--seconds-to-time "7200" :time-hhmm) "02:00"))
   ;; Negative time
-  (should (equal (org-table-loeb--seconds-to-time "-5400" :time-hhmmss) "-1:30:00"))
+  (should (equal (org-table-loeb--seconds-to-time "-5400" :time-hhmmss) "-01:30:00"))
   ;; Zero
-  (should (equal (org-table-loeb--seconds-to-time "0" :time-hhmmss) "0:00:00")))
+  (should (equal (org-table-loeb--seconds-to-time "0" :time-hhmmss) "00:00:00")))
 
 (ert-deftest test-org-table-loeb/recalculate-time-addition-t ()
-  "Test time addition with t flag."
+  "Test time addition with t flag.
+Default format is \\='hours (decimal hours)."
   (let* ((table '(("1:30" "0:30" "")))
          (formulas '(("@1$3" . "$1+$2;t")))
          (result (org-table-loeb-recalculate table formulas)))
-    ;; 1:30 + 0:30 = 2:00 (auto format, no seconds)
-    (should (equal (nth 2 (nth 0 result)) "2:00"))))
+    ;; 1:30 + 0:30 = 7200s = 2.00 hours (decimal format with 'hours)
+    (should (equal (nth 2 (nth 0 result)) "2.00"))))
 
 (ert-deftest test-org-table-loeb/recalculate-time-addition-T ()
-  "Test time addition with T flag (always HH:MM:SS)."
+  "Test time addition with T flag (always HH:MM:SS).
+Zero-padded when org-table-duration-hour-zero-padding is t (default)."
   (let* ((table '(("1:30" "0:30" "")))
          (formulas '(("@1$3" . "$1+$2;T")))
          (result (org-table-loeb-recalculate table formulas)))
-    (should (equal (nth 2 (nth 0 result)) "2:00:00"))))
+    (should (equal (nth 2 (nth 0 result)) "02:00:00"))))
 
 (ert-deftest test-org-table-loeb/recalculate-time-addition-U ()
-  "Test time addition with U flag (always HH:MM)."
+  "Test time addition with U flag (always HH:MM).
+Zero-padded when org-table-duration-hour-zero-padding is t (default)."
   (let* ((table '(("1:30" "0:30" "")))
          (formulas '(("@1$3" . "$1+$2;U")))
          (result (org-table-loeb-recalculate table formulas)))
-    (should (equal (nth 2 (nth 0 result)) "2:00"))))
+    (should (equal (nth 2 (nth 0 result)) "02:00"))))
 
 (ert-deftest test-org-table-loeb/recalculate-time-subtraction ()
   "Test time subtraction with T flag."
   (let* ((table '(("3:00" "1:15" "")))
          (formulas '(("@1$3" . "$1-$2;T")))
          (result (org-table-loeb-recalculate table formulas)))
-    (should (equal (nth 2 (nth 0 result)) "1:45:00"))))
+    (should (equal (nth 2 (nth 0 result)) "01:45:00"))))
 
 (ert-deftest test-org-table-loeb/recalculate-time-negative ()
   "Test time subtraction yielding negative result."
   (let* ((table '(("1:00" "2:30" "")))
          (formulas '(("@1$3" . "$1-$2;T")))
          (result (org-table-loeb-recalculate table formulas)))
-    (should (equal (nth 2 (nth 0 result)) "-1:30:00"))))
+    (should (equal (nth 2 (nth 0 result)) "-01:30:00"))))
 
 ;;; Hline Semantics Tests
 
@@ -938,16 +944,18 @@ Order should be:
                   ("Result1" "")
                   ("Result2" "")
                   ("Result3" "")))
+         ;; Logical rows: 1=Header, 2=10, 3=20, 4=30, 5=40, 6=Result1, 7=Result2, 8=Result3
          ;; @I = first data row after first hline = row 2
-         ;; @II = first data row after second hline = row 5
-         ;; @III = first data row after third hline = row 8
-         (formulas '(("@8$2" . "@I$1")
-                     ("@9$2" . "@II$1")
-                     ("@10$2" . "@III$1")))
+         ;; @II = first data row after second hline = row 4
+         ;; @III = first data row after third hline = row 6
+         (formulas '(("@6$2" . "@I$1")
+                     ("@7$2" . "@II$1")
+                     ("@8$2" . "@III$1")))
          (result (org-table-loeb-recalculate table formulas)))
-    (should (equal (nth 1 (nth 8 result)) "10"))   ; @I$1 = row 2 = "10"
-    (should (equal (nth 1 (nth 9 result)) "30"))   ; @II$1 = row 5 = "30"
-    (should (equal (nth 1 (nth 10 result)) "Result1")))) ; @III$1 = row 8 = "Result1"
+    ;; Matrix indices: row 6 = idx 8, row 7 = idx 9, row 8 = idx 10
+    (should (equal (nth 1 (nth 8 result)) "10"))      ; @I$1 = row 2 = "10"
+    (should (equal (nth 1 (nth 9 result)) "30"))      ; @II$1 = row 4 = "30"
+    (should (equal (nth 1 (nth 10 result)) "Result1")))) ; @III$1 = row 6 = "Result1"
 
 (ert-deftest test-org-table-loeb/hline-range-between ()
   "Test @I..@II range gets data rows between hlines."
@@ -993,10 +1001,15 @@ Order should be:
     (should (equal (nth 1 (nth 6 result)) "20"))))
 
 (ert-deftest test-org-table-loeb/hline-no-hlines-error ()
-  "Test @I in a table with no hlines produces an error."
+  "Test @I in a table with no real hlines uses imagined final hline.
+Per the Org manual, a final hline is imagined at the end of each table.
+In a 3-row table with no hlines, @I is the imagined final hline at
+position 3, so @I$1 resolves to @4$1 which is out of bounds."
   (let* ((table '(("10") ("20") ("30")))
-         (formulas '(("@3$1" . "@I$1"))))
-    (should-error (org-table-loeb-recalculate table formulas))))
+         (formulas '(("@3$1" . "@I$1")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; @I resolves via imagined final hline but points past the end
+    (should (string-prefix-p "#ERROR:" (nth 0 (nth 2 result))))))
 
 (ert-deftest test-org-table-loeb/hline-relative-no-preceding-error ()
   "Test @-I when no hline precedes current row."
@@ -1252,6 +1265,612 @@ Order should be:
 |--------+-------+-----+-------|
 | Total  |       |     |       |
 #+TBLFM: $4=$2*$3::@>$4=vsum(@I$4..@II$4)"))
+
+;;; L Flag Tests
+
+(ert-deftest test-org-table-loeb/lisp-formula-l-flag-basic ()
+  "Test L flag returns literal string values."
+  (let* ((table '(("hello" "")))
+         (formulas '(("@1$2" . "'(concat $1 \" world\");L")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 1 (nth 0 result)) "hello world"))))
+
+(ert-deftest test-org-table-loeb/lisp-formula-l-flag-string-to-number ()
+  "Test L flag with explicit string-to-number conversion."
+  (let* ((table '(("42" "")))
+         (formulas '(("@1$2" . "'(number-to-string (1+ (string-to-number $1)));L")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 1 (nth 0 result)) "43"))))
+
+(ert-deftest test-org-table-loeb/lisp-formula-l-vs-n-flag ()
+  "Test that L flag returns string while N flag returns number."
+  (let* ((table '(("42" "" "")))
+         (formulas '(("@1$2" . "'(format \"%s\" $1);L")
+                     ("@1$3" . "'(+ $1 1);N")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 1 (nth 0 result)) "42"))
+    (should (equal (nth 2 (nth 0 result)) "43"))))
+
+(ert-deftest test-org-table-loeb/lisp-formula-l-flag-column ()
+  "Test L flag with column formula applied to multiple rows."
+  (let* ((table '(("hello" "") ("world" "")))
+         (formulas '(("$2" . "'(upcase $1);L")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 1 (nth 0 result)) "HELLO"))
+    (should (equal (nth 1 (nth 1 result)) "WORLD"))))
+
+;;; Remote Skip Tests for First/Last Ref Expansion
+
+(ert-deftest test-org-table-loeb/expand-first-last-skip-remote-dollar-gt ()
+  "Test that $> inside remote() is not expanded."
+  (should (equal (org-table-loeb--expand-first-last-refs
+                  "remote(table, $>$1)" 5 5)
+                 "remote(table, $>$1)")))
+
+(ert-deftest test-org-table-loeb/expand-first-last-skip-remote-at-gt ()
+  "Test that @> inside remote() is not expanded."
+  (should (equal (org-table-loeb--expand-first-last-refs
+                  "remote(table, @>$1)" 5 5)
+                 "remote(table, @>$1)")))
+
+(ert-deftest test-org-table-loeb/expand-first-last-mixed-remote-local ()
+  "Test that remote refs are skipped but local refs are expanded."
+  (should (equal (org-table-loeb--expand-first-last-refs
+                  "remote(table, $>$1)+$>" 5 5)
+                 "remote(table, $>$1)+$5"))
+  (should (equal (org-table-loeb--expand-first-last-refs
+                  "$<+remote(t, @>$>)" 5 5)
+                 "$1+remote(t, @>$>)")))
+
+(ert-deftest test-org-table-loeb/expand-first-last-multiple-remotes ()
+  "Test formula with multiple remote() calls."
+  (should (equal (org-table-loeb--expand-first-last-refs
+                  "remote(a, $>)+remote(b, @<$1)+$>" 5 5)
+                 "remote(a, $>)+remote(b, @<$1)+$5")))
+
+(ert-deftest test-org-table-loeb/expand-first-last-no-remote-regression ()
+  "Regression: normal first/last expansion still works."
+  (should (equal (org-table-loeb--expand-first-last-refs "@<$1+@>$>" 6 4) "@1$1+@6$4"))
+  (should (equal (org-table-loeb--expand-first-last-refs "$<<+$>>" 5 5) "$2+$4")))
+
+;;; Calc Mode Flag Parity Tests
+
+(ert-deftest test-org-table-loeb/parity-degree-mode ()
+  "Verify degree mode (D flag) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 90 |   |
+#+TBLFM: @1$2=sin(@1$1);D"))
+
+(ert-deftest test-org-table-loeb/parity-radian-mode ()
+  "Verify radian mode (R flag) produces correct results.
+The loeb engine correctly passes calc modes to calc-eval, producing
+more accurate results than classic Org in some cases."
+  (let* ((table '(("1.5708" "")))
+         (formulas '(("@1$2" . "sin(@1$1);R")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; sin(1.5708) in radians ≈ 0.999999999993
+    (should (string-prefix-p "0.9999999999" (nth 1 (nth 0 result))))))
+
+(ert-deftest test-org-table-loeb/parity-fraction-mode ()
+  "Verify fraction mode (F flag) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 1 | 3 |   |
+#+TBLFM: @1$3=$1/$2;F"))
+
+(ert-deftest test-org-table-loeb/parity-precision ()
+  "Verify precision (p flag) produces correct results.
+The loeb engine correctly passes calc-internal-prec to calc-eval,
+producing 20-digit precision as requested."
+  (let* ((table '(("1" "7" "")))
+         (formulas '(("@1$3" . "$1/$2;p20")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; 1/7 with 20-digit precision
+    (should (string-prefix-p "0.14285714285714285714" (nth 2 (nth 0 result))))))
+
+(ert-deftest test-org-table-loeb/parity-fixed-point-calc ()
+  "Verify fixed-point via Calc (f flag) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 3.14159 |   |
+#+TBLFM: @1$2=@1$1;f2"))
+
+(ert-deftest test-org-table-loeb/parity-scientific-notation ()
+  "Verify scientific notation (s flag) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 12345 |   |
+#+TBLFM: @1$2=@1$1;s3"))
+
+(ert-deftest test-org-table-loeb/parity-n-flag-calc-non-numeric ()
+  "Verify N flag with non-numeric value produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| hello | 10 |   |
+#+TBLFM: @1$3=$1+$2;N"))
+
+(ert-deftest test-org-table-loeb/parity-n-flag-calc-numeric ()
+  "Verify N flag with numeric values produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 5 | 10 |   |
+#+TBLFM: @1$3=$1+$2;N"))
+
+(ert-deftest test-org-table-loeb/parity-degree-fixed-point ()
+  "Verify combined D and f flags produce identical results."
+  (test-org-table-loeb--compare-engines
+   "| 45 |   |
+#+TBLFM: @1$2=sin(@1$1);Df4"))
+
+;;; Hline Crossing Tests
+
+(ert-deftest test-org-table-loeb/relative-ref-cross-hline-allow ()
+  "Test @-N crossing hline when allowed (t)."
+  (let* ((org-table-relative-ref-may-cross-hline t)
+         (table '(("10")
+                  hline
+                  ("20")
+                  ("" "")))
+         (formulas '(("@3$2" . "@-2$1")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; @-2 from row 3 crosses hline to row 1 = "10"
+    (should (equal (nth 1 (nth 3 result)) "10"))))
+
+(ert-deftest test-org-table-loeb/relative-ref-cross-hline-error ()
+  "Test @-N crossing hline signals error when variable is 'error."
+  (let ((org-table-relative-ref-may-cross-hline 'error))
+    (should-error
+     (let* ((table '(("10")
+                     hline
+                     ("20")
+                     ("" "")))
+            (formulas '(("@3$2" . "@-2$1"))))
+       (org-table-loeb-recalculate table formulas))
+     :type 'user-error)))
+
+(ert-deftest test-org-table-loeb/relative-ref-cross-hline-clamp ()
+  "Test @-N crossing hline clamps to boundary when variable is nil."
+  (let* ((org-table-relative-ref-may-cross-hline nil)
+         (table '(("10")
+                  hline
+                  ("20")
+                  ("" "")))
+         (formulas '(("@3$2" . "@-2$1")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; @-2 from row 3 would cross hline at position 1
+    ;; Clamped to row 2 (first row after hline going up = 1+1 = 2)
+    (should (equal (nth 1 (nth 3 result)) "20"))))
+
+(ert-deftest test-org-table-loeb/relative-ref-no-crossing ()
+  "Test relative ref that doesn't cross hline works with all settings."
+  (dolist (setting '(t error nil))
+    (let* ((org-table-relative-ref-may-cross-hline setting)
+           (table '(hline
+                    ("10")
+                    ("20")
+                    ("" "")))
+           (formulas '(("@3$2" . "@-1$1")))
+           (result (org-table-loeb-recalculate table formulas)))
+      ;; @-1 from row 3 to row 2 stays on same side of hline (hline at pos 0)
+      (should (equal (nth 1 (nth 3 result)) "20")))))
+
+(ert-deftest test-org-table-loeb/relative-ref-forward-cross-hline ()
+  "Test @+N crossing hline forward."
+  (let ((org-table-relative-ref-may-cross-hline 'error))
+    (should-error
+     (let* ((table '(("10" "")
+                     ("20" "")
+                     hline
+                     ("30" "")))
+            (formulas '(("@1$2" . "@+2$1"))))
+       (org-table-loeb-recalculate table formulas))
+     :type 'user-error)))
+
+;;; Parse Safety Parity Tests
+
+(ert-deftest test-org-table-loeb/parity-negative-numbers ()
+  "Verify negative number arithmetic produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| -5 | 10 |   |
+#+TBLFM: $3=$1+$2"))
+
+(ert-deftest test-org-table-loeb/parity-operator-adjacency ()
+  "Verify operator adjacency with subtraction produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 5 | 3 |   |
+#+TBLFM: @1$3=$1-$2"))
+
+(ert-deftest test-org-table-loeb/parity-range-with-field-refs ()
+  "Verify ranges and individual refs coexist without wrapping issues."
+  (test-org-table-loeb--compare-engines
+   "| 10 | 20 | 30 |   |   |
+| 40 | 50 | 60 |   |   |
+#+TBLFM: $4=vsum($1..$3)::$5=$1*2"))
+
+;;; Remote Reference Indirection Tests
+
+(ert-deftest test-org-table-loeb/expand-remote-refs-indirection ()
+  "Test @R$C indirection resolution in remote references."
+  (let* ((formula "remote(@1$1, @2$3)")
+         ;; Mock org-table-remote-reference-indirection to return "target-table"
+         ;; Mock org-table-get-remote-range to verify it receives "target-table"
+         (result (with-temp-buffer
+                   (cl-letf (((symbol-function 'org-table-remote-reference-indirection)
+                              (lambda (s)
+                                (should (equal s "@1$1"))
+                                "target-table"))
+                             ((symbol-function 'org-table-get-remote-range)
+                              (lambda (name ref)
+                                (should (equal name "target-table"))
+                                (should (equal ref "@2$3"))
+                                "42")))
+                     (org-table-loeb--expand-remote-refs formula)))))
+    (should (equal result "42"))))
+
+(ert-deftest test-org-table-loeb/expand-remote-refs-indirection-fallback ()
+  "Test remote reference indirection fallback when indirection errors."
+  (let* ((formula "remote(@1$1, @2$3)")
+         ;; Mock org-table-remote-reference-indirection to error
+         ;; Test falls back to using literal string "@1$1"
+         (result (with-temp-buffer
+                   (cl-letf (((symbol-function 'org-table-remote-reference-indirection)
+                              (lambda (_s)
+                                (error "Indirection failed")))
+                             ((symbol-function 'org-table-get-remote-range)
+                              (lambda (name ref)
+                                ;; Should receive the original @1$1 as fallback
+                                (should (equal name "@1$1"))
+                                (error "Table not found"))))
+                     (org-table-loeb--expand-remote-refs formula)))))
+    ;; Should contain an error message (from org-table-get-remote-range failure)
+    (should (string-match-p "#ERROR:remote-failed" result))))
+
+(ert-deftest test-org-table-loeb/expand-remote-refs-direct-regression ()
+  "Test that direct remote(literal-name, ref) still works (regression)."
+  (let* ((formula "remote(literal-name, @2$3)")
+         (result (with-temp-buffer
+                   (cl-letf (((symbol-function 'org-table-remote-reference-indirection)
+                              (lambda (_s)
+                                (error "Should not be called for literal name")))
+                             ((symbol-function 'org-table-get-remote-range)
+                              (lambda (name ref)
+                                (should (equal name "literal-name"))
+                                (should (equal ref "@2$3"))
+                                "99")))
+                     (org-table-loeb--expand-remote-refs formula)))))
+    (should (equal result "99"))))
+
+(ert-deftest test-org-table-loeb/expand-remote-refs-indirection-empty ()
+  "Test remote reference indirection with empty cell result."
+  (let* ((formula "remote(@2$3, @1$1)")
+         (result (with-temp-buffer
+                   (cl-letf (((symbol-function 'org-table-remote-reference-indirection)
+                              (lambda (s)
+                                (should (equal s "@2$3"))
+                                ""))  ; Return empty string
+                             ((symbol-function 'org-table-get-remote-range)
+                              (lambda (_name _ref)
+                                (error "Should not be called with empty name"))))
+                     (org-table-loeb--expand-remote-refs formula)))))
+    (should (string-match-p "#ERROR:remote-indirection\\[@2\\$3\\]: empty cell" result))))
+
+(ert-deftest test-org-table-loeb/expand-remote-refs-mixed-direct-indirect ()
+  "Test formula with both direct and indirect remote references."
+  (let* ((formula "remote(direct, @1$1)+remote(@2$3, @1$1)")
+         (direct-call-count 0)
+         (indirect-call-count 0)
+         (result (with-temp-buffer
+                   (cl-letf (((symbol-function 'org-table-remote-reference-indirection)
+                              (lambda (s)
+                                (should (equal s "@2$3"))
+                                (cl-incf indirect-call-count)
+                                "indirect-table"))
+                             ((symbol-function 'org-table-get-remote-range)
+                              (lambda (name ref)
+                                (cond
+                                 ((equal name "direct")
+                                  (cl-incf direct-call-count)
+                                  (should (equal ref "@1$1"))
+                                  "10")
+                                 ((equal name "indirect-table")
+                                  (should (equal ref "@1$1"))
+                                  "20")
+                                 (t (error "Unexpected table name: %s" name))))))
+                     (org-table-loeb--expand-remote-refs formula)))))
+    ;; Should have called both direct and indirect paths
+    (should (= direct-call-count 1))
+    (should (= indirect-call-count 1))
+    (should (equal result "10+20"))))
+
+;;; Duration Flag Comprehensive Parity Tests
+
+(ert-deftest test-org-table-loeb/parity-time-t-flag-default ()
+  "Verify t flag with default hours format produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 2:12 | 1:47 |   |
+#+TBLFM: @1$3=$1+$2;t"))
+
+(ert-deftest test-org-table-loeb/parity-time-T-flag-hhmmss ()
+  "Verify T flag (HH:MM:SS) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 2:12 | 1:47 |   |
+#+TBLFM: @1$3=$1+$2;T"))
+
+(ert-deftest test-org-table-loeb/parity-time-U-flag-hhmm ()
+  "Verify U flag (HH:MM) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 2:12 | 1:47 |   |
+#+TBLFM: @1$3=$1+$2;U"))
+
+(ert-deftest test-org-table-loeb/parity-time-zero-padding-T ()
+  "Verify T flag with zero-padding produces identical results."
+  (let ((org-table-duration-hour-zero-padding t))
+    (test-org-table-loeb--compare-engines
+     "| 0:30 | 1:15 |   |
+#+TBLFM: @1$3=$1+$2;T")))
+
+(ert-deftest test-org-table-loeb/parity-time-zero-padding-U ()
+  "Verify U flag with zero-padding produces identical results."
+  (let ((org-table-duration-hour-zero-padding t))
+    (test-org-table-loeb--compare-engines
+     "| 0:30 | 1:15 |   |
+#+TBLFM: @1$3=$1+$2;U")))
+
+(ert-deftest test-org-table-loeb/parity-time-no-padding-T ()
+  "Verify T flag without zero-padding produces identical results."
+  (let ((org-table-duration-hour-zero-padding nil))
+    (test-org-table-loeb--compare-engines
+     "| 2:30 | 1:15 |   |
+#+TBLFM: @1$3=$1+$2;T")))
+
+(ert-deftest test-org-table-loeb/parity-time-in-ranges ()
+  "Verify duration in ranges produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 1:00 | 2:00 | 3:00 |   |
+#+TBLFM: @1$4=vsum($1..$3);T"))
+
+(ert-deftest test-org-table-loeb/parity-time-empty-result ()
+  "Verify empty result with time flag produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| |   |
+#+TBLFM: @1$2=$1;T"))
+
+(ert-deftest test-org-table-loeb/parity-time-subtraction-T ()
+  "Verify time subtraction with T flag produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 5:30 | 2:15 |   |
+#+TBLFM: @1$3=$1-$2;T"))
+
+(ert-deftest test-org-table-loeb/parity-time-negative-T ()
+  "Verify negative time with T flag produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 1:00 | 3:30 |   |
+#+TBLFM: @1$3=$1-$2;T"))
+
+(ert-deftest test-org-table-loeb/parity-time-range-vsum ()
+  "Verify vsum with time values in range produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 1:30 | 2:45 | 0:30 |   |
+#+TBLFM: @1$4=vsum($1..$3);T"))
+
+(ert-deftest test-org-table-loeb/parity-time-range-vmean ()
+  "Verify vmean with time values produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 1:00 | 2:00 | 3:00 |   |
+#+TBLFM: @1$4=vmean($1..$3);T"))
+
+(ert-deftest test-org-table-loeb/parity-time-custom-format-hours ()
+  "Verify t flag with custom hours format produces identical results."
+  (let ((org-table-duration-custom-format 'hours))
+    (test-org-table-loeb--compare-engines
+     "| 2:30 | 1:30 |   |
+#+TBLFM: @1$3=$1+$2;t")))
+
+(ert-deftest test-org-table-loeb/parity-time-custom-format-minutes ()
+  "Verify t flag with custom minutes format produces identical results."
+  (let ((org-table-duration-custom-format 'minutes))
+    (test-org-table-loeb--compare-engines
+     "| 0:30 | 0:45 |   |
+#+TBLFM: @1$3=$1+$2;t")))
+
+;;; Lisp Range in Quoted Context Tests
+
+(ert-deftest test-org-table-loeb/lisp-quoted-range-sum ()
+  "Test Lisp range inside quoted list with sum and N flag."
+  (let* ((table '(("10" "20" "30" "")))
+         (formulas '(("@1$4" . "'(apply #'+ '($1..$3));N")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 3 (nth 0 result)) "60"))))
+
+(ert-deftest test-org-table-loeb/lisp-quoted-range-strings ()
+  "Test Lisp range inside quoted list produces proper string values."
+  (let* ((table '(("a" "b" "c" "")))
+         (formulas '(("@1$4" . "'(mapconcat #'identity '($1..$3) \",\")")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 3 (nth 0 result)) "a,b,c"))))
+
+(ert-deftest test-org-table-loeb/lisp-quoted-row-range ()
+  "Test row range inside quoted list with N flag."
+  (let* ((table '(("10" "")
+                  ("20" "")
+                  ("30" "")))
+         (formulas '(("@1$2" . "'(apply #'+ '(@1$1..@3$1));N")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 1 (nth 0 result)) "60"))))
+
+(ert-deftest test-org-table-loeb/lisp-unquoted-range-regression ()
+  "Regression: unquoted Lisp ranges produce error (matching classic Org).
+In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
+  (let* ((table '(("10" "20" "30" "")))
+         (formulas '(("@1$4" . "'(apply #'+ ($1..$3));N")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; Unquoted ranges are not valid in Lisp formulas
+    (should (string-prefix-p "#ERROR" (nth 3 (nth 0 result))))))
+
+(ert-deftest test-org-table-loeb/lisp-mixed-refs-and-quoted-range ()
+  "Test mixed single refs and quoted range in same formula."
+  (let* ((table '(("5" "10" "20" "30" "")))
+         (formulas '(("@1$5" . "'(+ $1 (apply #'+ '($2..$4)));N")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; 5 + (10 + 20 + 30) = 65
+    (should (equal (nth 4 (nth 0 result)) "65"))))
+
+(ert-deftest test-org-table-loeb/parity-lisp-quoted-sum ()
+  "Verify quoted Lisp range sum produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 10 | 20 | 30 |   |
+#+TBLFM: @1$4='(apply #'+ '($1..$3));N"))
+
+(ert-deftest test-org-table-loeb/parity-lisp-quoted-strings ()
+  "Verify quoted Lisp range strings produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| a | b | c |   |
+#+TBLFM: @1$4='(mapconcat #'identity '($1..$3) \",\")"))
+
+;;; Empty Cell Suppression Tests
+
+(ert-deftest test-org-table-loeb/parity-vmean-empty-suppression ()
+  "Verify vmean with empties computes mean of non-empty cells only."
+  (test-org-table-loeb--compare-engines
+   "| 10 |  | 20 |  | 30 |   |
+#+TBLFM: @1$6=vmean($1..$5)"))
+
+(ert-deftest test-org-table-loeb/parity-vsum-empty-suppression ()
+  "Verify vsum with empties produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 10 |  | 20 |   |
+#+TBLFM: @1$4=vsum($1..$3)"))
+
+(ert-deftest test-org-table-loeb/parity-vmean-n-flag-empties ()
+  "Verify vmean with N flag includes empties as 0."
+  (test-org-table-loeb--compare-engines
+   "| 10 |  | 20 |   |
+#+TBLFM: @1$4=vmean($1..$3);N"))
+
+(ert-deftest test-org-table-loeb/parity-vsum-n-flag-empties ()
+  "Verify vsum with N flag and empties produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 10 |  | 20 |   |
+#+TBLFM: @1$4=vsum($1..$3);N"))
+
+(ert-deftest test-org-table-loeb/parity-row-range-empties ()
+  "Verify row range with empties produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 10 |   |
+|    |   |
+| 30 |   |
+|    |   |
+#+TBLFM: @4$2=vmean(@1$1..@3$1)"))
+
+(ert-deftest test-org-table-loeb/parity-range-all-empty ()
+  "Verify range with all empty cells produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| | | |   |
+#+TBLFM: @1$4=vsum($1..$3)"))
+
+;;; f-1 Sentinel Tests
+
+(ert-deftest test-org-table-loeb/parity-f-1-empty ()
+  "Verify f-1 with empty cell produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| | |
+#+TBLFM: @1$2=@1$1;f-1"))
+
+(ert-deftest test-org-table-loeb/parity-f-1-zero ()
+  "Verify f-1 with zero produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 0 | |
+#+TBLFM: @1$2=@1$1;f-1"))
+
+(ert-deftest test-org-table-loeb/parity-f-1-nonzero ()
+  "Verify f-1 with non-zero value produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 42 | |
+#+TBLFM: @1$2=@1$1;f-1"))
+
+(ert-deftest test-org-table-loeb/parity-f-1-calculation ()
+  "Verify f-1 with calculation resulting in zero produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 10 | 10 | |
+#+TBLFM: @1$3=$1-$2;f-1"))
+
+(ert-deftest test-org-table-loeb/parity-f2-regression ()
+  "Verify f2 still works after f-1 changes."
+  (test-org-table-loeb--compare-engines
+   "| 3.14159 | |
+#+TBLFM: @1$2=@1$1;f2"))
+
+(ert-deftest test-org-table-loeb/parity-f0-regression ()
+  "Verify f0 still works after f-1 changes."
+  (test-org-table-loeb--compare-engines
+   "| 3.7 | |
+#+TBLFM: @1$2=@1$1;f0"))
+
+;;; Audit fix tests: @#/$# in Calc, @+I, imagined final hline
+
+(ert-deftest test-org-table-loeb/calc-at-hash ()
+  "Test @# (current row number) works in Calc formulas."
+  (let* ((table '(("" "") ("" "") ("" "")))
+         (formulas '(("$1" . "@#")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; @# should produce the row number for each row
+    (should (equal (nth 0 (nth 0 result)) "1"))
+    (should (equal (nth 0 (nth 1 result)) "2"))
+    (should (equal (nth 0 (nth 2 result)) "3"))))
+
+(ert-deftest test-org-table-loeb/calc-dollar-hash ()
+  "Test $# (current column number) works in Calc formulas."
+  (let* ((table '(("" "" "")))
+         (formulas '(("@1$1" . "$#")
+                     ("@1$2" . "$#")
+                     ("@1$3" . "$#")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 0 (nth 0 result)) "1"))
+    (should (equal (nth 1 (nth 0 result)) "2"))
+    (should (equal (nth 2 (nth 0 result)) "3"))))
+
+(ert-deftest test-org-table-loeb/calc-at-hash-conditional ()
+  "Test @# in Calc conditional: alternate rows get different values."
+  (let* ((table '(("" "") ("" "") ("" "") ("" "")))
+         (formulas '(("$2" . "if(@# % 2, 1, 0)")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; Odd rows get 1, even rows get 0
+    (should (equal (nth 1 (nth 0 result)) "1"))
+    (should (equal (nth 1 (nth 1 result)) "0"))
+    (should (equal (nth 1 (nth 2 result)) "1"))
+    (should (equal (nth 1 (nth 3 result)) "0"))))
+
+(ert-deftest test-org-table-loeb/forward-hline-ref ()
+  "Test @+I resolves to first hline BELOW current row."
+  (let* ((table '(("10") hline ("20") hline ("30")))
+         ;; Row 1 is before both hlines; @+I from row 1 should find the first hline (at pos 1)
+         ;; and resolve to row 2 (first row after it)
+         (formulas '(("@1$1" . "@+I$1")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 0 (nth 0 result)) "20"))))
+
+(ert-deftest test-org-table-loeb/forward-hline-ref-skips-earlier ()
+  "Test @+I from after first hline finds the second hline."
+  (let* ((table '(("10") hline ("20") hline ("30")))
+         ;; Row 2 is after the first hline; @+I from row 2 should find the second hline
+         ;; (at pos 2) and resolve to row 3
+         (formulas '(("@2$1" . "@+I$1")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 0 (nth 2 result)) "30"))))
+
+(ert-deftest test-org-table-loeb/imagined-final-hline ()
+  "Test that imagined final hline allows @II in single-hline tables."
+  (let* ((table '(("Header") hline ("10") ("20") ("30")))
+         ;; @I is the real hline (pos 1), @II is the imagined final hline (pos 4)
+         ;; @I..@II should cover rows 2 through 4 (all data after first hline)
+         (formulas '(("@1$1" . "vsum(@I$1..@II$1)")))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (nth 0 (nth 0 result)) "60"))))
+
+(ert-deftest test-org-table-loeb/imagined-final-hline-standalone ()
+  "Test @II standalone with imagined final hline resolves past end."
+  (let* ((table '(("Header") hline ("10") ("20") ("30")))
+         ;; @II is the imagined final hline (at pos 4 = nrows)
+         ;; Standalone @II resolves to row after hline = row 5, which is out of bounds
+         (formulas '(("@1$1" . "@II$1")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; Should get an error since row 5 doesn't exist
+    (should (string-prefix-p "#ERROR:" (nth 0 (nth 0 result))))))
 
 (provide 'test-org-table-loeb)
 
