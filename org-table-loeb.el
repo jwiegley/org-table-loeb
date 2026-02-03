@@ -44,7 +44,6 @@
 (require 'org-macs)
 (org-assert-version)
 
-(require 'seq)
 (require 'thunk)
 (require 'cl-lib)
 
@@ -85,11 +84,11 @@ the cell's value.
 FS is a list of rows, where each row is either:
 - The symbol `hline' (for horizontal separator lines)
 - A list of closures, each of type (final-matrix -> value)"
-  (letrec ((go (seq-map
+  (letrec ((go (mapcar
                 (lambda (row)
                   (if (eq row 'hline)
                       'hline
-                    (seq-map (lambda (cell)
+                    (mapcar (lambda (cell)
                                (thunk-delay (funcall cell go)))
                              row)))
                 fs)))
@@ -98,13 +97,13 @@ FS is a list of rows, where each row is either:
 (defun org-table-loeb--matrix (fs)
   "Apply loeb to matrix FS and force all thunks.
 Returns a matrix of computed values."
-  (seq-map (lambda (row)
+  (mapcar (lambda (row)
              (if (eq row 'hline)
                  'hline
-               (seq-map #'thunk-force row)))
+               (mapcar #'thunk-force row)))
            (org-table-loeb--matrix* fs)))
 
-(defsubst org-table-loeb--get (row col matrix row-map)
+(defun org-table-loeb--get (row col matrix row-map)
   "Get value at ROW, COL from loeb'd MATRIX, forcing the thunk.
 ROW and COL are 1-based logical indices (like Org table references).
 ROW-MAP maps logical row numbers to matrix indices (0-based)."
@@ -338,12 +337,13 @@ GRAPH is an alist of (node . list-of-neighbors).
 NODES is the list of all nodes.
 Returns a list of SCCs, each SCC being a list of nodes.
 SCCs with more than one node, or a single node with a self-loop, are cycles."
-  (let ((index-counter 0)
-        (stack nil)
-        (on-stack (make-hash-table :test 'equal))
-        (indices (make-hash-table :test 'equal))
-        (lowlinks (make-hash-table :test 'equal))
-        (sccs nil))
+  (let* ((node-count (length nodes))
+         (index-counter 0)
+         (stack nil)
+         (on-stack (make-hash-table :test 'equal :size node-count))
+         (indices (make-hash-table :test 'equal :size node-count))
+         (lowlinks (make-hash-table :test 'equal :size node-count))
+         (sccs nil))
     (cl-labels
         ((strongconnect (v)
            (puthash v index-counter indices)
@@ -903,9 +903,9 @@ Non-time strings are returned unchanged."
 (defun org-table-loeb--seconds-to-time (seconds-str format-flag)
   "Convert SECONDS-STR to time format based on FORMAT-FLAG.
 FORMAT-FLAG is one of :time-format (t flag), :time-hhmmss (T flag),
-or :time-hhmm (U flag).
+:time-hhmm (U flag).
 For t flag: uses `org-table-duration-custom-format' if bound.
-For T/U flags: uses `org-table-duration-hour-zero-padding' for hour padding."
+For T/U flags: uses `org-table-duration-hour-zero-padding' for padding."
   (let* ((secs (string-to-number seconds-str))
          (sign (if (< secs 0) "-" ""))
          (secs (abs secs))
@@ -1598,7 +1598,7 @@ TARGET is either \"@R$C\" for field formulas or \"$C\" for column formulas."
   "Build mapping from logical row numbers to matrix indices for TABLE.
 Returns a hash table where keys are 1-based logical row numbers
 and values are 0-based matrix indices."
-  (let ((row-map (make-hash-table :test 'equal))
+  (let ((row-map (make-hash-table :test 'eql))
         (logical-row 0)
         (matrix-idx 0))
     (dolist (row table)
@@ -1641,13 +1641,13 @@ Returns a new table with all formulas evaluated."
     ;; Build matrix of closures
     (let* ((data-row-idx 0)
            (closure-matrix
-            (seq-map
+            (mapcar
              (lambda (row)
                (if (eq row 'hline)
                    'hline
                  (cl-incf data-row-idx)
                  (let ((col-idx 0))
-                   (seq-map
+                   (mapcar
                     (lambda (cell)
                       (cl-incf col-idx)
                       (org-table-loeb--make-cell-closure
@@ -1714,10 +1714,10 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
 (declare-function org-table-get-remote-range "org-table" (name-or-id form))
 (declare-function org-table-remote-reference-indirection "org-table" (s))
 (declare-function org-table-goto-line "org-table" (n))
-(declare-function org-table-begin "org-table" ())
-(declare-function org-table-end "org-table" ())
+(declare-function org-table-begin "org-table" (&optional table-type))
+(declare-function org-table-end "org-table" (&optional table-type))
 (declare-function org-table-to-lisp "org-table" (&optional txt))
-(declare-function org-at-table-p "org" (&optional table-type))
+(declare-function org-at-table-p "org-table" (&optional table-type))
 (declare-function org-table-align "org-table" ())
 (defvar org-recalc-commands)
 (defvar org-table-use-standard-references)

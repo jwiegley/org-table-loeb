@@ -48,7 +48,7 @@
 
 (ert-deftest test-org-table-loeb/matrix-with-refs ()
   "Test loeb-matrix with inter-cell references."
-  (let* ((row-map (let ((h (make-hash-table :test 'equal)))
+  (let* ((row-map (let ((h (make-hash-table :test 'eql)))
                     (puthash 1 0 h) h))
          (matrix (list
                   (list (lambda (_) "10")
@@ -67,7 +67,7 @@
    \\ /
     D
 D depends on B and C, which both depend on A."
-  (let* ((row-map (let ((h (make-hash-table :test 'equal)))
+  (let* ((row-map (let ((h (make-hash-table :test 'eql)))
                     (puthash 1 0 h)
                     (puthash 2 1 h)
                     h))
