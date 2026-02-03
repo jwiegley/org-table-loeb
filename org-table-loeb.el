@@ -114,17 +114,6 @@ ROW-MAP maps logical row numbers to matrix indices (0-based)."
       (let ((matrix-row (nth matrix-idx matrix)))
         (thunk-force (nth (1- col) matrix-row))))))
 
-(defsubst org-table-loeb--get-range (row1 col1 row2 col2 matrix)
-  "Get values in range from (ROW1,COL1) to (ROW2,COL2) from MATRIX.
-Returns a flat list of values, skipping hlines."
-  (let (result)
-    (cl-loop for r from row1 to row2
-             for row = (nth (1- r) matrix)
-             unless (eq row 'hline)
-             do (cl-loop for c from col1 to col2
-                         do (push (thunk-force (nth (1- c) row)) result)))
-    (nreverse result)))
-
 ;;; Dependency Graph and Cycle Detection
 
 (defun org-table-loeb--parse-refs (formula &optional current-row current-col)
@@ -913,7 +902,8 @@ Non-time strings are returned unchanged."
 
 (defun org-table-loeb--seconds-to-time (seconds-str format-flag)
   "Convert SECONDS-STR to time format based on FORMAT-FLAG.
-FORMAT-FLAG is one of :time-format (t flag), :time-hhmmss (T flag), :time-hhmm (U flag).
+FORMAT-FLAG is one of :time-format (t flag), :time-hhmmss (T flag),
+or :time-hhmm (U flag).
 For t flag: uses `org-table-duration-custom-format' if bound.
 For T/U flags: uses `org-table-duration-hour-zero-padding' for hour padding."
   (let* ((secs (string-to-number seconds-str))
@@ -956,10 +946,6 @@ For T/U flags: uses `org-table-duration-hour-zero-padding' for hour padding."
                   (format "%d:%02d" h m))))))))
 
 ;;; Formula Evaluation
-
-(defvar org-table-loeb--current-env nil
-  "Current evaluation environment.
-An alist with keys like :table-data, :named-fields, :constants, etc.")
 
 (defun org-table-loeb--substitute-refs (formula env)
   "Substitute cell references in FORMULA with call to accessor.
@@ -1728,8 +1714,14 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
 (declare-function org-table-get-remote-range "org-table" (name-or-id form))
 (declare-function org-table-remote-reference-indirection "org-table" (s))
 (declare-function org-table-goto-line "org-table" (n))
+(declare-function org-table-begin "org-table" ())
+(declare-function org-table-end "org-table" ())
+(declare-function org-table-to-lisp "org-table" (&optional txt))
+(declare-function org-at-table-p "org" (&optional table-type))
+(declare-function org-table-align "org-table" ())
 (defvar org-recalc-commands)
 (defvar org-table-use-standard-references)
+(defvar org-table-column-name-regexp)
 
 (defun org-table-loeb--recalculate-advice (orig-fn &optional all noalign)
   "Dispatch to loeb engine when `org-table-formula-engine' is `loeb'.
