@@ -122,7 +122,7 @@ Handles @R$C, @R1$C1..@R2$C2 ranges, $C (column-only), @R (row-only),
 $N..$M (column ranges), and mixed patterns.
 
 CURRENT-ROW and CURRENT-COL provide context for resolving standalone
-$C and @R references respectively. Without these contexts, such
+$C and @R references respectively.  Without these contexts, such
 references produce no refs."
   (let ((refs nil)
         (matched-positions nil)  ; List of (start . end) ranges already matched
@@ -347,7 +347,7 @@ SCCs with more than one node, or a single node with a self-loop, are cycles."
          (on-stack (make-hash-table :test 'equal :size node-count))
          (indices (make-hash-table :test 'equal :size node-count))
          (lowlinks (make-hash-table :test 'equal :size node-count))
-        (sccs nil))
+         (sccs nil))
     (cl-labels
         ((strongconnect (v)
            (puthash v index-counter indices)
@@ -552,7 +552,7 @@ In ranges like @I..@II:
             (error "Cannot find hlines in range"))))
       ;; Handle remaining standalone @I, @II, @III references (not in ranges)
       ;; All standalone refs mean "first row after that hline"
-      (while (string-match "@\\([I]+\\)\\([+-][0-9]+\\)?\\(?:\\$\\|[^I0-9+-]\\|$\\)" result)
+      (while (string-match "@\\([I]+\\)\\([+-][0-9]+\\)?\\(?:[^I0-9+-]\\|$\\)" result)
         (let* ((hline-count (length (match-string 1 result)))
                (offset-str (match-string 2 result))
                (offset (if offset-str (string-to-number offset-str) 0))
@@ -699,7 +699,7 @@ HLINE-POSITIONS is an optional list of logical row numbers where hlines occur."
 ;;; Formatting and Empty Cell Handling
 
 (defun org-table-loeb--parse-format-spec (formula)
-  "Parse FORMULA into (formula-part . format-spec) cons or (formula . nil).
+  "Parse FORMULA into (formula-part . `format-spec') cons or (formula . nil).
 Format specs are separated from formula by semicolon: \"formula;format\".
 Examples:
   \"2+2\"         => (\"2+2\" . nil)
@@ -960,7 +960,7 @@ When FORCE-NUMBERS is non-nil, wrap with numeric coercion."
     (format "(org-table-loeb--get %s %s the-matrix the-row-map)" row col)))
 
 (defun org-table-loeb--substitute-refs (formula env &optional flags)
-  "Substitute cell references in FORMULA with calls to the accessor.
+  "Substitute cell references in FORMULA with accessor forms.
 ENV contains the evaluation context.
 FLAGS is an optional parsed format flags alist.  When the :force-numbers
 flag is set, references are wrapped to convert values to numbers."
@@ -1009,7 +1009,8 @@ In Org, N only converts non-numeric individual cell refs to 0."
 
 (defun org-table-loeb--collect-col-range (start-col end-col row matrix row-map)
   "Collect cell values for columns START-COL to END-COL in ROW.
-Returns a list of raw forced values."
+MATRIX is the table data and ROW-MAP maps logical rows to indices.
+Return a list of raw forced values."
   (let ((values nil)
         (matrix-idx (gethash row row-map)))
     (when matrix-idx
@@ -1020,7 +1021,8 @@ Returns a list of raw forced values."
 
 (defun org-table-loeb--collect-row-range (start-row end-row col matrix row-map)
   "Collect cell values for rows START-ROW to END-ROW in COL.
-Returns a list of raw forced values."
+MATRIX is the table data and ROW-MAP maps logical rows to indices.
+Return a list of raw forced values."
   (let ((values nil))
     (cl-loop for r from start-row to end-row
              for matrix-idx = (gethash r row-map)
@@ -1031,7 +1033,8 @@ Returns a list of raw forced values."
 
 (defun org-table-loeb--collect-rect-range (start-row start-col end-row end-col matrix row-map)
   "Collect values for the rectangle (START-ROW,START-COL) to (END-ROW,END-COL).
-Returns a list of raw forced values, row-by-row."
+MATRIX is the table data and ROW-MAP maps logical rows to indices.
+Return a list of raw forced values, row-by-row."
   (let ((values nil))
     (cl-loop for r from start-row to end-row
              for matrix-idx = (gethash r row-map)
@@ -1070,7 +1073,7 @@ When LISP-P is non-nil, return a list; otherwise a Calc vector string."
 
 (defun org-table-loeb--expand-rect-range (start-row start-col end-row end-col matrix row-map &optional flags lisp-p)
   "Expand a rectangular range from (START-ROW,START-COL) to (END-ROW,END-COL).
-ROW-MAP maps logical row numbers to 0-based matrix indices.
+MATRIX is the table data.  ROW-MAP maps logical row numbers to 0-based indices.
 FLAGS is optional format flags alist for empty cell handling.
 When LISP-P is non-nil, return a list; otherwise a Calc vector string."
   (org-table-loeb--format-range-values
@@ -1213,7 +1216,7 @@ Returns a closure that takes the final matrix and returns the computed value."
           (let ((modes nil))
             (when (alist-get :precision format-flags)
               (setq modes (plist-put modes 'calc-internal-prec
-                                      (alist-get :precision format-flags))))
+                                     (alist-get :precision format-flags))))
             (when (alist-get :calc-degrees format-flags)
               (setq modes (plist-put modes 'calc-angle-mode 'deg)))
             (when (alist-get :calc-radians format-flags)
@@ -1317,7 +1320,7 @@ Returns a closure that takes the final matrix and returns the computed value."
                    ;; Calc already formatted the result; strip numeric format flags
                    (cl-remove-if (lambda (pair)
                                    (memq (car pair) '(:fixed-point :scientific
-                                                      :engineering :normal-float)))
+                                                                   :engineering :normal-float)))
                                  format-flags)
                  format-flags))))
         (error
@@ -1347,7 +1350,8 @@ containing POS."
   "Resolve a single range expansion of TYPE with ARGS.
 TYPE is \"col\", \"row\", or \"rect\".
 ARGS is a list of numeric arguments.
-Returns a list of string values from the range."
+MATRIX is the table data and ROW-MAP maps logical rows to indices.
+Return a list of string values from the range."
   (pcase type
     ("col" (apply #'org-table-loeb--expand-col-range
                   (append args (list matrix row-map nil t))))
@@ -1357,9 +1361,9 @@ Returns a list of string values from the range."
                    (append args (list matrix row-map nil t))))))
 
 (defun org-table-loeb--resolve-lisp-ranges (formula-str matrix row-map format-flags)
-  "Eagerly resolve range expansion calls in FORMULA-STR to space-separated values.
-Only resolves calls that appear inside quoted lists (preceded by \\='),
-where eval would not reach them.  Unquoted calls are left for eval to handle.
+  "Eagerly resolve range expansions in FORMULA-STR to space-separated values.
+Only resolve those that appear inside quoted lists (preceded by \\='),
+where eval would not reach them.  Unquoted ones are left for eval to handle.
 MATRIX, ROW-MAP, and FORMAT-FLAGS are the runtime evaluation context."
   (let ((result formula-str)
         (pos 0))
@@ -1418,7 +1422,7 @@ MATRIX, ROW-MAP, and FORMAT-FLAGS are the runtime evaluation context."
 
 (defun org-table-loeb--make-lisp-evaluator (formula env)
   "Create evaluator function for Lisp FORMULA with ENV context.
-Lisp formulas start with \='( and are evaluated directly."
+Lisp formulas start with \\='( and are evaluated directly."
   (let* (;; Parse format spec (may follow the Lisp expression)
          (parsed (org-table-loeb--parse-format-spec formula))
          (formula-part (car parsed))

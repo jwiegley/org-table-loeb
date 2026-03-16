@@ -526,15 +526,15 @@ The loeb engine correctly detects this as a circular dependency."
   "Test interactive recalculation in a buffer."
   (skip-unless (fboundp 'org-element-cache-reset))
   (org-test-with-temp-text
-      "| a | b |   |
+   "| a | b |   |
 | 1 | 2 |   |
 | 3 | 4 |   |
 #+TBLFM: $3=$1+$2
 <point>"
-    (goto-char (point-min))
-    (forward-line 1) ; Move to data line
-    ;; Just verify we can call it without error on a table with formulas
-    (should (org-at-table-p))))
+   (goto-char (point-min))
+   (forward-line 1) ; Move to data line
+   ;; Just verify we can call it without error on a table with formulas
+   (should (org-at-table-p))))
 
 ;;; Phase 2 Feature Tests
 
@@ -1085,18 +1085,18 @@ position 3, so @I$1 resolves to @4$1 which is out of bounds."
            (loeb-result nil))
        ;; Classic engine
        (org-test-with-temp-text ,table-text
-         (let ((org-table-formula-engine 'classic))
-           (goto-char (point-min))
-           (org-table-recalculate 'all)
-           (setq classic-result (buffer-substring-no-properties
-                                 (org-table-begin) (org-table-end)))))
+                                (let ((org-table-formula-engine 'classic))
+                                  (goto-char (point-min))
+                                  (org-table-recalculate 'all)
+                                  (setq classic-result (buffer-substring-no-properties
+                                                        (org-table-begin) (org-table-end)))))
        ;; Loeb engine
        (org-test-with-temp-text ,table-text
-         (let ((org-table-formula-engine 'loeb))
-           (goto-char (point-min))
-           (org-table-recalculate 'all)
-           (setq loeb-result (buffer-substring-no-properties
-                              (org-table-begin) (org-table-end)))))
+                                (let ((org-table-formula-engine 'loeb))
+                                  (goto-char (point-min))
+                                  (org-table-recalculate 'all)
+                                  (setq loeb-result (buffer-substring-no-properties
+                                                     (org-table-begin) (org-table-end)))))
        (should (equal classic-result loeb-result)))))
 
 (ert-deftest test-org-table-loeb/parity-basic-arithmetic ()
