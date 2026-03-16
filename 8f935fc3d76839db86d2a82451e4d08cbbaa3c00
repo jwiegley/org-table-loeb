@@ -1,0 +1,9 @@
+org-table-loeb.el
+  01646b2a6dab9f6e 555,702,963,1012-1013,1024-1025,1036-1037,1076,1353-1354,1364-1366,1425
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.9",
+  "base_commit_sha": "8f935fc3d76839db86d2a82451e4d08cbbaa3c00",
+  "prompts": {}
+}
