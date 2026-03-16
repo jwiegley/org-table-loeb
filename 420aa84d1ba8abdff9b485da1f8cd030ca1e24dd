@@ -1,0 +1,24 @@
+scripts/format.sh
+  01646b2a6dab9f6e 13,16
+  85d969f477ed9540 1-12,14-15,17-23
+scripts/check-coverage.sh
+  85d969f477ed9540 1-39
+lefthook.yml
+  85d969f477ed9540 1-12
+scripts/run-coverage.sh
+  01646b2a6dab9f6e 15-17,20-21,32-36
+  85d969f477ed9540 1-14,18-19,22-31,37-58
+.github/workflows/ci.yml
+  85d969f477ed9540 1-63
+benchmark-baseline.json
+  85d969f477ed9540 1-10
+scripts/check-perf.sh
+  85d969f477ed9540 1-24,26-74
+  01646b2a6dab9f6e 25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.9",
+  "base_commit_sha": "420aa84d1ba8abdff9b485da1f8cd030ca1e24dd",
+  "prompts": {}
+}
