@@ -1,0 +1,12 @@
+pre-commit:
+  parallel: true
+  commands:
+    nix-check:
+      glob: "*.{el,nix}"
+      run: nix flake check --no-warn-dirty 2>&1
+    coverage:
+      glob: "*.el"
+      run: scripts/check-coverage.sh 2>&1
+    benchmark:
+      glob: "*.el"
+      run: scripts/check-perf.sh 2>&1

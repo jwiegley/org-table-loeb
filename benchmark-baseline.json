@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "note": "Run 'scripts/check-perf.sh update' to regenerate with real timings",
+  "benchmarks": {
+    "parse-refs-simple": {"time_per_run": 1.0},
+    "parse-refs-range": {"time_per_run": 1.0},
+    "recalculate-10-rows": {"time_per_run": 1.0},
+    "recalculate-100-rows": {"time_per_run": 1.0}
+  }
+}
