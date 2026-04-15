@@ -134,6 +134,10 @@ Passed through preprocessing and evaluation:
 | `:ncols` | integer | Total columns |
 | `:hline-positions` | list | Logical row numbers where hlines occur |
 | `:row-map` | hash-table | Logical row → matrix index mapping |
+| `:special-rows` | hash-table/nil | Rows with special markers (`! $ ^ _ /`), skipped by column formulas |
+| `:recalc-rows` | hash-table/nil | Rows with `#` or `*` marks; when non-nil only these get column formulas |
+| `:preprocessed` | boolean | When t, skip duplicate name/first-last expansion in formula preprocessing |
+| `:cycle-cells` | hash-table/nil | Cells in SCCs during iteration mode; return initial values to break cycles |
 
 ### Hline Range Semantics
 
@@ -151,20 +155,27 @@ This matches Org's semantics where `@I..@II` means "data rows between first and 
 org-table-recalculate (advised)
 └── org-table-loeb--recalculate-advice    Around advice dispatcher
     ├── org-table-analyze                  (Org's table metadata setup)
+    ├── org-table-loeb--iterate            Iterate until convergence (C-u C-u C-c *)
+    │   └── org-table-recalculate-loeb     (repeated with allow-cycles)
     └── org-table-recalculate-loeb         Main loeb entry point
-        ├── org-table-loeb--parse-formulas        Parse #+TBLFM line
-        ├── org-table-loeb--find-hline-positions  Locate separators
-        ├── org-table-loeb--build-row-map         Create row indirection
-        ├── org-table-loeb--build-deps            Build dependency graph
-        │   └── org-table-loeb--preprocess-formula  (for each formula target)
-        ├── org-table-loeb--detect-cycles         Tarjan's SCC
-        │   └── org-table-loeb--tarjan-scc
+        ├── org-table-get-stored-formulas         Get raw formulas from buffer
+        ├── org-table-loeb--preprocess-stored-formulas  LHS/RHS expansion
+        ├── org-table-loeb--compute-special-rows  Detect special row markers
+        ├── org-table-loeb--compute-recalc-rows   Detect # and * recalc marks
+        ├── org-table-loeb--maybe-create-columns  Pad table if formulas need more cols
         └── org-table-loeb-recalculate            Core evaluation
+            ├── org-table-loeb--build-row-map         Create row indirection
+            ├── org-table-loeb--find-hline-positions  Locate separators
+            ├── org-table-loeb--build-deps            Build dependency graph
+            │   └── org-table-loeb--preprocess-formula  (for each formula target)
+            ├── org-table-loeb--detect-cycles         Tarjan's SCC
+            │   └── org-table-loeb--tarjan-scc
             ├── org-table-loeb--make-cell-closure  Create per-cell evaluator
             │   ├── org-table-loeb--make-calc-evaluator  (calc formulas)
             │   └── org-table-loeb--make-lisp-evaluator  (formulas with ' prefix)
-            └── org-table-loeb--matrix             Apply Löb and force all
-                └── org-table-loeb--matrix*        The Löb combinator
+            ├── org-table-loeb--matrix             Apply Löb and force all
+            │   └── org-table-loeb--matrix*        The Löb combinator
+            └── org-table-loeb--display-debug-log  Show debug info if enabled
 ```
 
 ### Two Evaluation Modes
@@ -208,9 +219,17 @@ The following advanced features are now supported:
 
 Replace or wrap `org-table-loeb--make-calc-evaluator` to support alternative backends (e.g., Maxima, Python). The closure interface `(matrix -> value-string)` must be preserved.
 
-### Implementing SCC Iteration
+### Iteration/Convergence Mode
 
-The architecture supports future iterative evaluation for convergent formulas in cycles. When `org-table-loeb--detect-cycles` finds SCCs, instead of erroring, iterate those cells until values stabilize.
+Implemented via `org-table-loeb--iterate`. Triggered by `C-u C-u C-c *` (or `all = 'iterate`). When cycles exist, `org-table-loeb--allow-cycles` is bound to t, causing SCC cells to return their initial values (breaking the cycle). The table is recalculated repeatedly until the buffer content stabilizes or the iteration limit (default 10) is reached.
+
+### Recalc Marks
+
+When any row's first cell contains a special marker (`! $ ^ _ # *`), the table enters "marked mode". In this mode, column formulas only apply to rows with `#` or `*` in the first cell. Detected by `org-table-loeb--compute-recalc-rows` and enforced in both `--build-deps` and `--make-cell-closure`.
+
+### Formula Debug Mode
+
+When `org-table-formula-debug` is non-nil, both evaluators (`--make-calc-evaluator` and `--make-lisp-evaluator`) push debug entries to `org-table-loeb--debug-log` during evaluation. After evaluation completes, `org-table-loeb--display-debug-log` shows each entry in `*Substitution History*` with y-or-n prompting, matching the classic engine's behavior.
 
 ## Testing Patterns
 
@@ -220,6 +239,9 @@ The architecture supports future iterative evaluation for convergent formulas in
 2. **Dependency Parsing** (`test-org-table-loeb/parse-refs-*`, `detect-cycles-*`): Reference extraction and Tarjan
 3. **Formula Parsing** (`test-org-table-loeb/parse-formulas`): TBLFM line parsing
 4. **Integration** (`test-org-table-loeb/recalculate-*`): Full table recalculation scenarios
+5. **Parity** (`test-org-table-loeb/parity-*`): Compare loeb vs classic engine output on identical tables
+6. **Special Rows** (`test-org-table-loeb/special-row-*`, `recalc-marks-*`): Row marker handling
+7. **Debug** (`test-org-table-loeb/debug-*`): Formula debug log collection
 
 ### Testing Closures Directly
 
