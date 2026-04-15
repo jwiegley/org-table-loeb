@@ -84,8 +84,13 @@ Possible values are:
 (defvar org-calc-default-modes)
 (defvar org-ts-regexp)
 (defvar org-ts-regexp-inactive)
+(defvar org-table-formula-debug)
 (defvar org-table-loeb--allow-cycles nil
   "When non-nil, allow circular dependencies during iteration.")
+(defvar org-table-loeb--debug-log nil
+  "List of debug entries collected during loeb formula evaluation.
+Each entry is a plist with keys :cell, :orig, :names, :refs,
+:subst, :result, :format, and :final.")
 
 ;;; Loeb Core Functions
 
@@ -1390,20 +1395,34 @@ Returns a closure that takes the final matrix and returns the computed value."
                  (result (calc-eval (cons refs-with-ts calc-modes)
                                     (when (and force-numbers
                                                (not (alist-get :keep-empty format-flags)))
-                                      'num))))
-            ;; calc-eval returns a list (position "error") on parse errors
-            (if (listp result)
-                (format "#ERROR: %s" (cadr result))
-              ;; Apply formatting to successful result
-              (org-table-loeb--format-result
-               result
-               (if (plist-get calc-modes 'calc-float-format)
-                   ;; Calc already formatted the result; strip numeric format flags
-                   (cl-remove-if (lambda (pair)
-                                   (memq (car pair) '(:fixed-point :scientific
-                                                                   :engineering :normal-float)))
-                                 format-flags)
-                 format-flags))))
+                                      'num)))
+                 (final-value
+                  ;; calc-eval returns a list (position "error") on parse errors
+                  (if (listp result)
+                      (format "#ERROR: %s" (cadr result))
+                    ;; Apply formatting to successful result
+                    (org-table-loeb--format-result
+                     result
+                     (if (plist-get calc-modes 'calc-float-format)
+                         ;; Calc already formatted the result; strip numeric format flags
+                         (cl-remove-if (lambda (pair)
+                                         (memq (car pair) '(:fixed-point :scientific
+                                                                         :engineering :normal-float)))
+                                       format-flags)
+                       format-flags)))))
+            (when (bound-and-true-p org-table-formula-debug)
+              (push (list :cell (format "@%d$%d" current-row current-col)
+                          :orig formula
+                          :names preprocessed
+                          :refs substituted
+                          :subst refs-resolved
+                          :result (if (listp result)
+                                      (format "#ERROR: %s" (cadr result))
+                                    result)
+                          :format (or format-spec "NONE")
+                          :final final-value)
+                    org-table-loeb--debug-log))
+            final-value)
         (error
          (format "#ERROR: %s" (error-message-string err)))))))
 
@@ -1530,9 +1549,19 @@ Lisp formulas start with \\='( and are evaluated directly."
                             substituted the-matrix the-row-map format-flags))
                  (result (format "%s" (cl-progv '(the-matrix the-row-map the-format-flags)
                                           (list the-matrix the-row-map format-flags)
-                                        (eval (read resolved) t)))))
-            ;; Apply formatting to result
-            (org-table-loeb--format-result result format-flags))
+                                        (eval (read resolved) t))))
+                 (final-value (org-table-loeb--format-result result format-flags)))
+            (when (bound-and-true-p org-table-formula-debug)
+              (push (list :cell (format "@%d$%d" current-row current-col)
+                          :orig formula
+                          :names preprocessed
+                          :refs substituted
+                          :subst resolved
+                          :result result
+                          :format (or format-spec "NONE")
+                          :final final-value)
+                    org-table-loeb--debug-log))
+            final-value)
         (error
          (format "#ERROR: %s" (error-message-string err)))))))
 
@@ -1818,6 +1847,46 @@ existing formula for column %s"
     ;; Return merged list: column formulas first, then field formulas
     (append eqlcol eqlfield)))
 
+(defun org-table-loeb--display-debug-log ()
+  "Display collected debug entries in `*Substitution History*' buffer.
+Each entry is shown one at a time, prompting the user to continue."
+  (when (and (bound-and-true-p org-table-formula-debug)
+             org-table-loeb--debug-log)
+    (let ((entries (nreverse org-table-loeb--debug-log)))
+      (dolist (entry entries)
+        (let ((wcf (current-window-configuration))
+              bw)
+          (with-output-to-temp-buffer "*Substitution History*"
+            (princ (format "Substitution history of formula
+Cell:   %s
+Orig:   %s
+$xyz->  %s
+@r$c->  %s
+$1->    %s\n"
+                           (plist-get entry :cell)
+                           (plist-get entry :orig)
+                           (plist-get entry :names)
+                           (plist-get entry :refs)
+                           (plist-get entry :subst)))
+            (let ((result (plist-get entry :result))
+                  (fmt (plist-get entry :format))
+                  (final (plist-get entry :final)))
+              (if (and (stringp result)
+                       (string-prefix-p "#ERROR" result))
+                  (princ (format "Error:  %s" result))
+                (princ (format "Result: %s\nFormat: %s\nFinal:  %s"
+                               result (or fmt "NONE") final)))))
+          (setq bw (get-buffer-window "*Substitution History*"))
+          (org-fit-window-to-buffer bw)
+          (unless (let (inhibit-redisplay)
+                    (y-or-n-p "Debugging Formula.  Continue to next? "))
+            (delete-window bw)
+            (set-window-configuration wcf)
+            (user-error "Abort"))
+          (delete-window bw)
+          (message "")
+          (set-window-configuration wcf))))))
+
 (defun org-table-loeb-recalculate (table formulas-alist &optional env)
   "Recalculate TABLE using loeb-based evaluation.
 TABLE is a list from `org-table-to-lisp'.
@@ -1915,7 +1984,8 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
     (if (null formulas)
         (message "No formulas to calculate")
       ;; Column creation: check if any formula targets a column beyond table width
-      (let* ((dims (org-table-loeb--table-dimensions table))
+      (let* ((org-table-loeb--debug-log nil)
+             (dims (org-table-loeb--table-dimensions table))
              (ncols (cdr dims))
              (max-target-col (org-table-loeb--max-formula-column formulas))
              (table (if (and max-target-col (> max-target-col ncols))
@@ -1934,6 +2004,8 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
                       (string= original-table-text
                                (buffer-substring-no-properties beg new-end)))
             (org-table-align)))
+        ;; Display debug log after evaluation if debugging is enabled
+        (org-table-loeb--display-debug-log)
         (message "Table recalculated using loeb")))))
 
 (defun org-table-loeb--render-table (table)

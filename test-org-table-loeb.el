@@ -2206,6 +2206,47 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
     ;; Row with "#" gets formula applied: 30*2=60
     (should (equal "60" (nth 3 (nth 4 result))))))
 
+;;; Debug infrastructure tests
+
+(ert-deftest test-org-table-loeb/debug-log-collects-calc-entries ()
+  "Debug log collects entries for calc formula evaluation."
+  (let* ((table '(("10" "") hline ("20" "")))
+         (formulas '(("$2" . "$1*2")))
+         (org-table-formula-debug t)
+         (org-table-loeb--debug-log nil))
+    (org-table-loeb-recalculate table formulas)
+    ;; Should have collected debug entries (one per evaluated cell)
+    (should org-table-loeb--debug-log)
+    ;; Each entry should have the required keys
+    (dolist (entry org-table-loeb--debug-log)
+      (should (plist-get entry :cell))
+      (should (plist-get entry :orig))
+      (should (plist-get entry :result))
+      (should (plist-get entry :final)))))
+
+(ert-deftest test-org-table-loeb/debug-log-collects-lisp-entries ()
+  "Debug log collects entries for Lisp formula evaluation."
+  (let* ((table '(("10" "") hline ("20" "")))
+         (formulas '(("$2" . "'(+ $1 5);N")))
+         (org-table-formula-debug t)
+         (org-table-loeb--debug-log nil))
+    (org-table-loeb-recalculate table formulas)
+    (should org-table-loeb--debug-log)
+    (dolist (entry org-table-loeb--debug-log)
+      (should (plist-get entry :cell))
+      (should (plist-get entry :orig))
+      (should (plist-get entry :result))
+      (should (plist-get entry :final)))))
+
+(ert-deftest test-org-table-loeb/debug-log-nil-when-disabled ()
+  "No debug entries collected when org-table-formula-debug is nil."
+  (let* ((table '(("10" "") hline ("20" "")))
+         (formulas '(("$2" . "$1*2")))
+         (org-table-formula-debug nil)
+         (org-table-loeb--debug-log nil))
+    (org-table-loeb-recalculate table formulas)
+    (should-not org-table-loeb--debug-log)))
+
 (provide 'test-org-table-loeb)
 
 ;;; test-org-table-loeb.el ends here
