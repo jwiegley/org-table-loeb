@@ -2095,6 +2095,15 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
     ;; vsum(10,20) = 30; @4 = data row 4, matrix index 5
     (should (equal "30" (nth 0 (nth 5 result))))))
 
+(ert-deftest test-org-table-loeb/range-implicit-column ()
+  "Range @R1$C..@R2 inherits column from left side."
+  (let* ((table '(("10" "a") ("20" "b") ("30" "c")))
+         ;; @1$1..@3 means @1$1..@3$1 (column inherited from left)
+         (formulas '(("@1$2" . "vsum(@1$1..@3)")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; vsum(10,20,30) = 60
+    (should (equal "60" (nth 1 (nth 0 result))))))
+
 (provide 'test-org-table-loeb)
 
 ;;; test-org-table-loeb.el ends here

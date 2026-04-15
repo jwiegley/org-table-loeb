@@ -141,12 +141,14 @@ references produce no refs."
     (save-match-data
       ;; 1. Match @R1$C1..@R2$C2 range patterns FIRST
       (let ((pos 0))
-        (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\$\\([0-9]+\\)"
+        (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\(\\$\\([0-9]+\\)\\)?"
                              formula pos)
-          (let ((r1 (string-to-number (match-string 1 formula)))
-                (c1 (string-to-number (match-string 2 formula)))
-                (r2 (string-to-number (match-string 3 formula)))
-                (c2 (string-to-number (match-string 4 formula))))
+          (let* ((r1 (string-to-number (match-string 1 formula)))
+                 (c1 (string-to-number (match-string 2 formula)))
+                 (r2 (string-to-number (match-string 3 formula)))
+                 (c2 (if (match-string 5 formula)
+                         (string-to-number (match-string 5 formula))
+                       c1)))
             ;; Expand rectangular range to individual cells
             (cl-loop for r from r1 to r2
                      do (cl-loop for c from c1 to c2
@@ -1103,12 +1105,12 @@ CURRENT-ROW is used for column-only ranges.
 Handles: @R$C..@R$C (rect), $C..$C (cols in row), @R$C..@R$C (rows in col)."
   (let ((result formula))
     (save-match-data
-      ;; Handle @R1$C1..@R2$C2 (rectangular range)
-      (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\$\\([0-9]+\\)" result)
-        (let ((r1 (match-string 1 result))
-              (c1 (match-string 2 result))
-              (r2 (match-string 3 result))
-              (c2 (match-string 4 result)))
+      ;; Handle @R1$C1..@R2$C2 (rectangular range); right-side $C is optional
+      (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\(\\$\\([0-9]+\\)\\)?" result)
+        (let* ((r1 (match-string 1 result))
+               (c1 (match-string 2 result))
+               (r2 (match-string 3 result))
+               (c2 (or (match-string 5 result) c1)))
           (setq result
                 (replace-match
                  (if (string= c1 c2)
@@ -1138,12 +1140,12 @@ Produces Lisp list expressions instead of Calc vector strings."
   (let ((result formula)
         (force-numbers (alist-get :force-numbers flags)))
     (save-match-data
-      ;; Handle @R1$C1..@R2$C2 (rectangular range)
-      (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\$\\([0-9]+\\)" result)
-        (let ((r1 (match-string 1 result))
-              (c1 (match-string 2 result))
-              (r2 (match-string 3 result))
-              (c2 (match-string 4 result)))
+      ;; Handle @R1$C1..@R2$C2 (rectangular range); right-side $C is optional
+      (while (string-match "@\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\(\\$\\([0-9]+\\)\\)?" result)
+        (let* ((r1 (match-string 1 result))
+               (c1 (match-string 2 result))
+               (r2 (match-string 3 result))
+               (c2 (or (match-string 5 result) c1)))
           (setq result
                 (replace-match
                  (if (string= c1 c2)
