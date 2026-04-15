@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "benchmarks": {
+    "parse-refs-simple": {
+      "iterations": 10000,
+      "total_time": 0.019944,
+      "time_per_run": 1.9944e-06,
+      "gc_count": 0,
+      "gc_time": 0.0
+    },
+    "parse-refs-range": {
+      "iterations": 10000,
+      "total_time": 0.036730000000000006,
+      "time_per_run": 3.6730000000000007e-06,
+      "gc_count": 2,
+      "gc_time": 0.012734000000000002
+    },
+    "recalculate-10-rows": {
+      "iterations": 100,
+      "total_time": 0.07786799999999999,
+      "time_per_run": 0.0007786799999999999,
+      "gc_count": 2,
+      "gc_time": 0.019546
+    },
+    "recalculate-100-rows": {
+      "iterations": 10,
+      "total_time": 0.047661,
+      "time_per_run": 0.0047661000000000005,
+      "gc_count": 2,
+      "gc_time": 0.013824000000000003
+    }
+  }
+}
