@@ -1658,6 +1658,9 @@ Steps:
 
 Returns the merged (column + field) formula alist with :preprocessed
 semantics (RHS already has name substitution and first/last expansion)."
+  ;; Detect deprecated &row syntax in each formula
+  (dolist (eq eqlist)
+    (org-table--error-on-old-row-references (cdr eq)))
   (let (eqlcol eqlfield seen-fields)
     ;; Step 1: Per-formula expansion
     (dolist (eq eqlist)
@@ -1866,6 +1869,7 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
 
 ;;; Integration via Advice
 
+(declare-function org-table--error-on-old-row-references "org-table" (s))
 (declare-function org-table-analyze "org-table" ())
 (declare-function org-table-get-stored-formulas "org-table" (&optional noerror location))
 (declare-function org-table-formula-substitute-names "org-table" (f))
