@@ -278,6 +278,7 @@ ENV is optional environment alist with additional context such as
 Returns an alist of ((row . col) . list-of-deps)."
   (let ((deps nil)
         (special-rows (alist-get :special-rows env))
+        (recalc-rows (alist-get :recalc-rows env))
         (env0 (list (cons :nrows nrows)
                     (cons :ncols ncols)
                     (cons :hline-positions hline-positions))))
@@ -345,10 +346,13 @@ Returns an alist of ((row . col) . list-of-deps)."
                   ;; Skip header rows above first hline
                   ;; Skip if a field formula already targets this cell
                   ;; Skip special rows (rows where first cell matches [_^!$/])
+                  ;; Skip unmarked rows when recalc marks are present
                   (unless (or (< current-row first-data-row)
                               (member cell field-targets)
                               (and special-rows
-                                   (gethash current-row special-rows)))
+                                   (gethash current-row special-rows))
+                              (and recalc-rows
+                                   (not (gethash current-row recalc-rows))))
                     (let* ((env (org-table-loeb--make-env
                                  current-row current-col nrows ncols
                                  hline-positions row-map))
@@ -1555,6 +1559,7 @@ Returns a closure of type (matrix -> string)."
          (col-key (format "$%d" col))
          (hline-positions (alist-get :hline-positions env))
          (special-rows (alist-get :special-rows env))
+         (recalc-rows (alist-get :recalc-rows env))
          (cycle-cells (alist-get :cycle-cells env))
          ;; Column formulas skip header rows (above first hline)
          (first-data-row (if hline-positions
@@ -1570,10 +1575,13 @@ Returns a closure of type (matrix -> string)."
                                       (string= cell-key
                                                (org-table-loeb--expand-formula-target target env)))
                             return expr)
-                   ;; Column formula (skip header rows and special rows)
+                   ;; Column formula (skip header rows, special rows,
+                   ;; and unmarked rows when recalc marks are present)
                    (when (and (>= row first-data-row)
                               (not (and special-rows
-                                        (gethash row special-rows))))
+                                        (gethash row special-rows)))
+                              (not (and recalc-rows
+                                        (not (gethash row recalc-rows)))))
                      (cdr (assoc col-key formulas))))))
     (cond
      ;; If this cell is in a cycle during iteration, return the initial value
@@ -1648,6 +1656,28 @@ Returns a hash table mapping logical row numbers to t."
                    (string-match-p "\\` *[_^!$/] *\\'" (car row)))
           (puthash logical-row t special-rows))))
     special-rows))
+
+(defun org-table-loeb--compute-recalc-rows (table)
+  "Return hash of recalculate-target row numbers in TABLE, or nil.
+When any row's first cell contains a special marker (one of ! $ ^ _ # *),
+the table enters marked mode where column formulas only apply to
+rows having # or *.  Return a hash table mapping those row numbers to t,
+or nil if no special row markers are present (meaning all rows recalculate)."
+  (let ((has-marks nil)
+        (recalc-rows (make-hash-table :test 'eql))
+        (logical-row 0))
+    (dolist (row table)
+      (unless (eq row 'hline)
+        (cl-incf logical-row)
+        (when (and (listp row)
+                   (car row)
+                   (stringp (car row)))
+          (let ((first-cell (car row)))
+            (when (string-match-p "\\` *[!$^_#*] *\\'" first-cell)
+              (setq has-marks t)
+              (when (string-match-p "\\` *[#*] *\\'" first-cell)
+                (puthash logical-row t recalc-rows)))))))
+    (when has-marks recalc-rows)))
 
 (defun org-table-loeb--max-formula-column (formulas)
   "Return the maximum column number targeted by any formula in FORMULAS.
@@ -1876,9 +1906,12 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
                      (org-table-loeb--preprocess-stored-formulas raw-formulas)))
          ;; Compute special rows (rows where first cell matches [_^!$/])
          (special-rows (org-table-loeb--compute-special-rows table))
+         ;; Compute recalc marks (nil = all rows, hash = only # and * rows)
+         (recalc-rows (org-table-loeb--compute-recalc-rows table))
          ;; Build env with preprocessed flag and special-rows
          (env (list (cons :preprocessed t)
-                    (cons :special-rows special-rows))))
+                    (cons :special-rows special-rows)
+                    (cons :recalc-rows recalc-rows))))
     (if (null formulas)
         (message "No formulas to calculate")
       ;; Column creation: check if any formula targets a column beyond table width

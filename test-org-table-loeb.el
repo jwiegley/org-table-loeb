@@ -2160,6 +2160,52 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
        (should (string-match-p "\\[2025-01-15"
                                (string-trim (nth 1 (nth 0 table)))))))))
 
+;;; Recalc Mark Tests
+
+(ert-deftest test-org-table-loeb/compute-recalc-rows-none ()
+  "No calculate marks means nil (all rows recalculated)."
+  (let ((table '(("a" "b") hline ("1" "2") ("3" "4"))))
+    (should (null (org-table-loeb--compute-recalc-rows table)))))
+
+(ert-deftest test-org-table-loeb/compute-recalc-rows-with-marks ()
+  "When calculate marks exist, only # and * rows are in the result."
+  (let ((table '(("!" "Name" "Value")
+                 hline
+                 ("#" "x" "1")
+                 ("" "y" "2")
+                 ("*" "z" "3"))))
+    (let ((result (org-table-loeb--compute-recalc-rows table)))
+      ;; Should be non-nil (marks detected)
+      (should result)
+      ;; Row 1 = "!" (mark row, but not # or *)
+      ;; Row 2 = "#" (recalc row)
+      ;; Row 3 = "" (no mark)
+      ;; Row 4 = "*" (recalc row)
+      (should (gethash 2 result))
+      (should-not (gethash 1 result))
+      (should-not (gethash 3 result))
+      (should (gethash 4 result)))))
+
+(ert-deftest test-org-table-loeb/recalc-marks-skip-unmarked ()
+  "Column formulas only apply to rows with # or * when marks exist."
+  (let* ((table '(("!" "Name" "Value" "Result")
+                  hline
+                  ("#" "x" "10" "")
+                  ("" "y" "20" "")
+                  ("#" "z" "30" "")))
+         (formulas '(("$4" . "$3*2")))
+         (env (list (cons :special-rows
+                          (org-table-loeb--compute-special-rows table))
+                    (cons :recalc-rows
+                          (org-table-loeb--compute-recalc-rows table))))
+         (result (org-table-loeb-recalculate table formulas env)))
+    ;; Row with "#" gets formula applied: 10*2=20
+    (should (equal "20" (nth 3 (nth 2 result))))
+    ;; Row without mark is NOT recalculated
+    (should (equal "" (nth 3 (nth 3 result))))
+    ;; Row with "#" gets formula applied: 30*2=60
+    (should (equal "60" (nth 3 (nth 4 result))))))
+
 (provide 'test-org-table-loeb)
 
 ;;; test-org-table-loeb.el ends here
