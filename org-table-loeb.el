@@ -1612,7 +1612,7 @@ Returns nil if no column targets are found."
   (let ((max-col nil))
     (dolist (entry formulas)
       (let ((target (car entry)))
-        (when (string-match "\\$\\([0-9]+\\)" target)
+        (when (string-match "\\`\\$\\([0-9]+\\)\\'" target)
           (let ((col (string-to-number (match-string 1 target))))
             (setq max-col (if max-col (max max-col col) col))))))
     max-col))
@@ -1623,6 +1623,8 @@ NCOLS is the current table width.  Checks `org-table-formula-create-columns'
 and either silently pads, warns, prompts, or errors.
 Always returns the (potentially padded) table."
   (let ((extra (- target-col ncols)))
+    (when (> target-col 1000)
+      (user-error "Cannot create table wider than 1000 columns"))
     (if (<= extra 0)
         table
       ;; Need to create columns - check policy
