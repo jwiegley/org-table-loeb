@@ -80,7 +80,7 @@ Possible values are:
 (defvar org-recalc-commands)
 (defvar org-table-use-standard-references)
 (defvar org-table-column-name-regexp)
-
+(defvar org-table-formula-field-format)
 (defvar org-table-loeb--allow-cycles nil
   "When non-nil, allow circular dependencies during iteration.")
 
@@ -844,7 +844,10 @@ Returns:
 FLAGS is an alist from `org-table-loeb--parse-format-flags'.
 Returns formatted string."
   (if (null flags)
-      result
+      (if (and (bound-and-true-p org-table-formula-field-format)
+               (not (string= org-table-formula-field-format "%s")))
+          (format org-table-formula-field-format result)
+        result)
     (let ((value result))
       ;; f-1 sentinel: preserve empty results
       (when (eql (alist-get :fixed-point flags) -1)
@@ -891,7 +894,10 @@ Returns formatted string."
                                 (string-to-number value)))
           (error value)))
 
-      ;; Return formatted value
+      ;; Apply global field format wrapper (e.g., "~%s~")
+      (when (and (bound-and-true-p org-table-formula-field-format)
+                 (not (string= org-table-formula-field-format "%s")))
+        (setq value (format org-table-formula-field-format value)))
       value)))
 
 (defun org-table-loeb--coerce-lisp-value (value flags)

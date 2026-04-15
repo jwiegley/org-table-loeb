@@ -2144,6 +2144,15 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
     ;; vsum(10,20,30) = 60
     (should (equal "60" (nth 1 (nth 0 result))))))
 
+(ert-deftest test-org-table-loeb/field-format ()
+  "The `org-table-formula-field-format' wrapper is applied to formula results."
+  (let* ((table '(("3.14159" "")))
+         (formulas '(("$2" . "$1+0")))
+         (org-table-formula-field-format "~%s~")
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; The formula result should be wrapped with tildes
+    (should (equal "~3.14159~" (nth 1 (nth 0 result))))))
+
 (provide 'test-org-table-loeb)
 
 ;;; test-org-table-loeb.el ends here
