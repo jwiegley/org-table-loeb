@@ -2083,6 +2083,18 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
 |  1 |  2 |  3 |
 #+TBLFM: @1=100"))
 
+;;; Compliance Gap Tests
+
+(ert-deftest test-org-table-loeb/hline-range-shorthand ()
+  "The @I..II shorthand (without second @) expands correctly."
+  (let* ((table '(("Header") hline ("10") ("20") hline ("" "")))
+         ;; @4$1 is below the second hline; @I..II sums col 1 rows 2-3
+         (formulas '(("@4$1" . "vsum(@I..II)")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; @I..II = @I..@II = rows between hlines = data rows 2,3
+    ;; vsum(10,20) = 30; @4 = data row 4, matrix index 5
+    (should (equal "30" (nth 0 (nth 5 result))))))
+
 (provide 'test-org-table-loeb)
 
 ;;; test-org-table-loeb.el ends here

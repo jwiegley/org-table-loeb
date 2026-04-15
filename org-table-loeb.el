@@ -537,7 +537,7 @@ In ranges like @I..@II:
       ;; In a range, start means "first row after hline", end means "last row before hline"
       ;; Column specifiers ($N) are optional - ranges like @I..@II are valid
       ;; When column is missing, use current-col if provided
-      (while (string-match "@\\([I]+\\)\\([+-][0-9]+\\)?\\(\\$[0-9]+\\)?\\.\\.@\\([I]+\\)\\([+-][0-9]+\\)?\\(\\$[0-9]+\\)?" result)
+      (while (string-match "@\\([I]+\\)\\([+-][0-9]+\\)?\\(\\$[0-9]+\\)?\\.\\.@?\\([I]+\\)\\([+-][0-9]+\\)?\\(\\$[0-9]+\\)?" result)
         (let* ((start-hline-count (length (match-string 1 result)))
                (start-offset-str (match-string 2 result))
                (start-offset (if start-offset-str (string-to-number start-offset-str) 0))
