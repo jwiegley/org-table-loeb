@@ -81,6 +81,9 @@ Possible values are:
 (defvar org-table-use-standard-references)
 (defvar org-table-column-name-regexp)
 (defvar org-table-formula-field-format)
+(defvar org-calc-default-modes)
+(defvar org-ts-regexp)
+(defvar org-ts-regexp-inactive)
 (defvar org-table-loeb--allow-cycles nil
   "When non-nil, allow circular dependencies during iteration.")
 
@@ -844,10 +847,16 @@ Returns:
 FLAGS is an alist from `org-table-loeb--parse-format-flags'.
 Returns formatted string."
   (if (null flags)
-      (if (and (bound-and-true-p org-table-formula-field-format)
-               (not (string= org-table-formula-field-format "%s")))
-          (format org-table-formula-field-format result)
-        result)
+      (let ((value result))
+        ;; Deactivate active timestamps even with no format flags
+        (when (and (bound-and-true-p org-ts-regexp)
+                   (string-match-p org-ts-regexp value))
+          (setq value (replace-regexp-in-string
+                       org-ts-regexp "[\\1]" value)))
+        (if (and (bound-and-true-p org-table-formula-field-format)
+                 (not (string= org-table-formula-field-format "%s")))
+            (format org-table-formula-field-format value)
+          value))
     (let ((value result))
       ;; f-1 sentinel: preserve empty results
       (when (eql (alist-get :fixed-point flags) -1)
@@ -894,11 +903,38 @@ Returns formatted string."
                                 (string-to-number value)))
           (error value)))
 
+      ;; Deactivate active timestamps in results
+      (when (bound-and-true-p org-ts-regexp)
+        (when (string-match-p org-ts-regexp value)
+          (setq value (replace-regexp-in-string
+                       org-ts-regexp "[\\1]" value))))
       ;; Apply global field format wrapper (e.g., "~%s~")
       (when (and (bound-and-true-p org-table-formula-field-format)
                  (not (string= org-table-formula-field-format "%s")))
         (setq value (format org-table-formula-field-format value)))
       value)))
+
+(defun org-table-loeb--normalize-timestamps (form)
+  "Normalize timestamps in FORM for Calc evaluation.
+Activate inactive timestamps and normalize to C locale."
+  ;; Activate inactive timestamps for Calc parsing
+  (when (bound-and-true-p org-ts-regexp-inactive)
+    (setq form (replace-regexp-in-string
+                org-ts-regexp-inactive "<\\1>" form)))
+  ;; Normalize active timestamps to C locale
+  (when (bound-and-true-p org-ts-regexp)
+    (setq form (replace-regexp-in-string
+                org-ts-regexp
+                (lambda (ts)
+                  (let ((system-time-locale "C"))
+                    (condition-case nil
+                        (format-time-string
+                         (org-time-stamp-format
+                          (string-match-p "[0-9]\\{1,2\\}:[0-9]\\{2\\}" ts))
+                         (save-match-data (org-time-string-to-time ts)))
+                      (error ts))))
+                form t t)))
+  form)
 
 (defun org-table-loeb--coerce-lisp-value (value flags)
   "Coerce cell VALUE for use in a Lisp formula according to FLAGS.
@@ -1252,7 +1288,9 @@ Returns a closure that takes the final matrix and returns the computed value."
                              (alist-get :time-hhmmss format-flags)
                              (alist-get :time-hhmm format-flags)))
          (calc-modes
-          (let ((modes nil))
+          (let ((modes (if (boundp 'org-calc-default-modes)
+                           (copy-sequence org-calc-default-modes)
+                         nil)))
             (when (alist-get :precision format-flags)
               (setq modes (plist-put modes 'calc-internal-prec
                                      (alist-get :precision format-flags))))
@@ -1343,9 +1381,9 @@ Returns a closure that takes the final matrix and returns the computed value."
                                   (format "%s" value)))))
                         (replace-match replacement t t)))
                     (buffer-string)))
-                 (result (calc-eval (if calc-modes
-                                        (cons refs-resolved calc-modes)
-                                      refs-resolved)
+                 (refs-with-ts (org-table-loeb--normalize-timestamps
+                                refs-resolved))
+                 (result (calc-eval (cons refs-with-ts calc-modes)
                                     (when (and force-numbers
                                                (not (alist-get :keep-empty format-flags)))
                                       'num))))
@@ -1893,6 +1931,8 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
 (declare-function org-table-to-lisp "org-table" (&optional txt))
 (declare-function org-at-table-p "org" (&optional table-type))
 (declare-function org-table-align "org-table" ())
+(declare-function org-time-stamp-format "org" (&optional with-time inactive custom))
+(declare-function org-time-string-to-time "org" (s))
 
 ;; org-table-with-shrunk-columns is a macro defined in org-table.el.
 ;; org-fold-core-ignore-modifications is a macro defined in org-fold-core.el.

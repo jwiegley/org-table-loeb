@@ -1342,14 +1342,10 @@ position 3, so @I$1 resolves to @4$1 which is out of bounds."
 #+TBLFM: @1$2=sin(@1$1);D"))
 
 (ert-deftest test-org-table-loeb/parity-radian-mode ()
-  "Verify radian mode (R flag) produces correct results.
-The loeb engine correctly passes calc modes to calc-eval, producing
-more accurate results than classic Org in some cases."
-  (let* ((table '(("1.5708" "")))
-         (formulas '(("@1$2" . "sin(@1$1);R")))
-         (result (org-table-loeb-recalculate table formulas)))
-    ;; sin(1.5708) in radians ≈ 0.999999999993
-    (should (string-prefix-p "0.9999999999" (nth 1 (nth 0 result))))))
+  "Verify radian mode (R flag) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 1.5708 |   |
+#+TBLFM: @1$2=sin(@1$1);R"))
 
 (ert-deftest test-org-table-loeb/parity-fraction-mode ()
   "Verify fraction mode (F flag) produces identical results."
@@ -1358,14 +1354,10 @@ more accurate results than classic Org in some cases."
 #+TBLFM: @1$3=$1/$2;F"))
 
 (ert-deftest test-org-table-loeb/parity-precision ()
-  "Verify precision (p flag) produces correct results.
-The loeb engine correctly passes calc-internal-prec to calc-eval,
-producing 20-digit precision as requested."
-  (let* ((table '(("1" "7" "")))
-         (formulas '(("@1$3" . "$1/$2;p20")))
-         (result (org-table-loeb-recalculate table formulas)))
-    ;; 1/7 with 20-digit precision
-    (should (string-prefix-p "0.14285714285714285714" (nth 2 (nth 0 result))))))
+  "Verify precision (p flag) produces identical results."
+  (test-org-table-loeb--compare-engines
+   "| 1 | 7 |   |
+#+TBLFM: @1$3=$1/$2;p20"))
 
 (ert-deftest test-org-table-loeb/parity-fixed-point-calc ()
   "Verify fixed-point via Calc (f flag) produces identical results."
@@ -2152,6 +2144,21 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
          (result (org-table-loeb-recalculate table formulas)))
     ;; The formula result should be wrapped with tildes
     (should (equal "~3.14159~" (nth 1 (nth 0 result))))))
+
+(ert-deftest test-org-table-loeb/timestamp-deactivation ()
+  "Active timestamps in formula results are converted to inactive."
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| <2025-01-15 Wed> |   |
+#+TBLFM: $2=$1"
+   (let ((org-table-formula-engine 'loeb))
+     (goto-char (point-min))
+     (org-table-recalculate 'all)
+     (goto-char (org-table-begin))
+     (let ((table (org-table-to-lisp)))
+       ;; Result should have inactive timestamp [2025-01-15 Wed]
+       (should (string-match-p "\\[2025-01-15"
+                               (string-trim (nth 1 (nth 0 table)))))))))
 
 (provide 'test-org-table-loeb)
 
