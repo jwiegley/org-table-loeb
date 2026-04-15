@@ -278,6 +278,9 @@ Returns an alist of ((row . col) . list-of-deps)."
         (env0 (list (cons :nrows nrows)
                     (cons :ncols ncols)
                     (cons :hline-positions hline-positions))))
+    ;; Propagate :preprocessed flag to prevent double name/first-last expansion
+    (when (alist-get :preprocessed env)
+      (push (cons :preprocessed t) env0))
     (dolist (entry formulas)
       (let* ((target (car entry))
              (formula (cdr entry))

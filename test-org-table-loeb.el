@@ -2095,6 +2095,23 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
     ;; vsum(10,20) = 30; @4 = data row 4, matrix index 5
     (should (equal "30" (nth 0 (nth 5 result))))))
 
+(ert-deftest test-org-table-loeb/preprocessed-flag-propagation ()
+  "The :preprocessed flag propagates to --build-deps to avoid double substitution."
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| ! | name | val |
+|---+------+-----|
+|   |   aa |  10 |
+|   |   bb |  20 |
+#+TBLFM: $val=$val+0"
+   (let ((org-table-formula-engine 'loeb))
+     (goto-char (point-min))
+     (org-table-recalculate 'all)
+     (goto-char (org-table-begin))
+     (let ((table (org-table-to-lisp)))
+       (should (equal "10" (string-trim (nth 2 (nth 2 table)))))
+       (should (equal "20" (string-trim (nth 2 (nth 3 table)))))))))
+
 (ert-deftest test-org-table-loeb/range-implicit-column ()
   "Range @R1$C..@R2 inherits column from left side."
   (let* ((table '(("10" "a") ("20" "b") ("30" "c")))
