@@ -15,6 +15,11 @@ THRESHOLD="1.05"  # 5% regression allowed
 ORG_LISP="${ORG_MODE_SRC:-}/lisp"
 ORG_TEST="${ORG_MODE_SRC:-}/testing"
 
+if ! command -v emacs &>/dev/null; then
+  echo "Skipping benchmark: emacs not in PATH (run inside 'nix develop')."
+  exit 0
+fi
+
 if [ -z "${ORG_MODE_SRC:-}" ]; then
   echo "Warning: ORG_MODE_SRC not set. Run inside 'nix develop' for full support."
 fi
