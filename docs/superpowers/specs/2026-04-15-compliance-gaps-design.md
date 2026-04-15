@@ -57,16 +57,23 @@ Approach 2 (conditional wrapper closures) was selected. The formula debugger use
 
 **Problem**: Requires explicit `$C` on both endpoints. The Org manual allows `@2$3..@5` (column inherited from left side) and `@2..@5` (column defaults to current).
 
-**Fix**: Make the right-side `$C` optional:
+**Fix**: Make the right-side `$C` optional. The new regex wraps the right-side column in an optional group:
 ```
 @\\([0-9]+\\)\\$\\([0-9]+\\)\\.\\.@\\([0-9]+\\)\\(\\$\\([0-9]+\\)\\)?
 ```
 
-When the right-side column capture is nil:
+**Capture group shift**: This changes the right-side column from group 4 to group 5 (group 4 is now the optional `\($C\)?` wrapper). All three locations must update their `(match-string 4 ...)` calls for `c2` to `(match-string 5 ...)`:
+- `--substitute-ranges` (line 1107): `(match-string 4 ...)` -> `(match-string 5 ...)`
+- `--substitute-ranges-lisp` (line 1142): same change
+- `--parse-refs` (line 144): same change
+
+When the right-side column capture (group 5) is nil:
 - If the left side has an explicit column, inherit it (e.g., `@2$3..@5` means column 3 from row 2 to 5)
 - This matches classic engine's `org-table-get-range` defaulting behavior
 
-Apply the same regex change to all three locations. In `--parse-refs`, when the right column is nil, use the left column for dependency tracking.
+**Out of scope**: The `@R..@R` case (both columns absent, e.g., `@2..@5`) is not addressed by this change since the left-side `$C` remains required. This is acceptable because `@R..@R` without any column specifier is an unusual edge case that the classic engine resolves using the current evaluation context; the loeb engine does not have an equivalent buffer-position context during preprocessing. If needed, this can be added later by also making the left-side `$C` optional and defaulting both to `:current-col` from env.
+
+Apply the same regex change to all three locations. In `--parse-refs`, when the right column (group 5) is nil, use the left column for dependency tracking.
 
 ### Gap 3: `:preprocessed` flag propagation
 
@@ -77,21 +84,17 @@ Apply the same regex change to all three locations. In `--parse-refs`, when the 
 
 **Problem**: `--build-deps` constructs per-cell env objects via `--make-env` without propagating `:preprocessed` from the outer env. This causes `--preprocess-formula-safe` to redundantly re-apply name substitution and first/last expansion on already-preprocessed formulas.
 
-**Fix**: Add an optional `extra-env` parameter to `--make-env`:
+**Fix** (simpler alternative, avoids changing `--make-env` API): In `--build-deps`, after constructing `env0` at line 276, cons the `:preprocessed` flag from the outer `env` parameter directly:
 
 ```elisp
-(defun org-table-loeb--make-env (row col nrows ncols hline-positions
-                                  &optional row-map extra-env)
-  "Build environment alist for formula preprocessing.
-EXTRA-ENV, when non-nil, is an alist of additional entries to include."
-  (append
-   (list (cons :current-row row)
-         (cons :current-col col)
-         ...)
-   extra-env))
+;; At line 276, after env0 is built:
+(when (alist-get :preprocessed env)
+  (push (cons :preprocessed t) env0))
 ```
 
-In `--build-deps`, pass a filtered subset of the outer env (at minimum `:preprocessed` and `:special-rows`) as `extra-env` to each `--make-env` call.
+This propagates the flag without touching `--make-env`'s signature. The three per-cell `--make-env` calls at lines 289, 306, and 344 already append `env0`'s entries into their result via the existing `nrows`/`ncols`/`hline-positions` parameters drawn from `env0`. The `:preprocessed` entry rides along automatically.
+
+This is preferred over adding an `extra-env` parameter to `--make-env` because it avoids changing a utility function's API for a single boolean flag.
 
 ---
 
@@ -108,7 +111,7 @@ In `--build-deps`, pass a filtered subset of the outer env (at minimum `:preproc
 
 **Fix**: Add `defvar` for `org-table-formula-use-constants`. When the variable is nil, skip the `org-table-formula-substitute-names` call and instead perform a targeted substitution of only column names and parameters using `org-table-column-names` and `org-table-local-parameters` directly. When non-nil (the default `'ask`), call `org-table-formula-substitute-names` as today.
 
-Implementation: write a helper `org-table-loeb--substitute-names-only` that performs the name-to-column mapping without constant substitution, used as the fallback when `org-table-formula-use-constants` is nil.
+Implementation: write a helper `org-table-loeb--substitute-names-only` that performs name-to-column mapping without constant substitution. The approach: iterate over `org-table-column-names` (populated by `org-table-analyze`) and `org-table-local-parameters`, replacing `$name` references with `$N` column numbers. This is a subset of what `org-table-formula-substitute-names` does -- it skips the constant lookup in `org-table-formula-constants` and `org-table-formula-constants-local`. The helper uses a simple `dolist` over the name alists with `replace-regexp-in-string`, avoiding the need to replicate the full regex machinery of `org-table-formula-substitute-names`.
 
 ### Gap 5: `org-table-formula-field-format`
 
@@ -173,7 +176,7 @@ This happens inside the closure (at thunk-force time) because it depends on the 
   (setq result (replace-regexp-in-string "<\\([^>]+\\)>" "[\\1]" result)))
 ```
 
-**8b. Inactive-to-active for Calc**: Before passing cell values to `calc-eval`, convert inactive timestamps `[...]` to `<...>` so Calc can parse them. Add to the value-preparation logic inside `--make-calc-evaluator`.
+**8b. Inactive-to-active for Calc**: Before passing cell values to `calc-eval`, convert inactive timestamps `[...]` to `<...>` so Calc can parse them. Add to the value-preparation logic inside `--make-calc-evaluator`. **Ordering**: This conversion must happen BEFORE the existing `org-table-loeb--time-to-seconds` call (lines 1304-1317) so that `[2025-01-15 Wed]` becomes `<2025-01-15 Wed>` before any time-value parsing attempts.
 
 **8c. Locale normalization**: Wrap `calc-eval` calls (and any `format-time-string` calls) with:
 
@@ -237,7 +240,9 @@ Leave * marks intact."
   ...)
 ```
 
-Called at the end of `org-table-recalculate-loeb`, after results are written.
+Called at the end of `org-table-recalculate-loeb`, after results are written back by `--render-table` but BEFORE `org-table-align` (which may shift buffer positions). The function operates on the post-render, pre-align buffer state.
+
+**Interaction between marks and special rows**: A row with `#` in column 1 that also matches the special-row pattern (`_^!$/`) is treated as a special row first -- the special-row check in `--make-cell-closure` fires before the marks check. This matches classic behavior where special rows are always excluded from column formulas regardless of marks.
 
 ### Impact on architecture
 
@@ -266,12 +271,17 @@ DEBUG-INFO is a plist captured at closure-construction time:
   :raw       - raw formula before any processing
   :preprocessed - formula after name/first-last substitution
   :with-ranges  - formula after range expansion
-  :substituted  - formula after all ref substitution
-Returns a new closure that calls CLOSURE and logs the trace."
-  (lambda (the-matrix)
-    (let ((result (funcall closure the-matrix)))
-      (org-table-loeb--emit-debug debug-info result)
-      result)))
+  :substituted  - formula after all ref substitution (symbolic form)
+Returns a new closure that calls CLOSURE and logs the trace.
+The :substituted stage contains the formula with symbolic ref-substitution
+markers, not actual cell values. To show the final resolved form with actual
+values (matching classic engine's debug output), the wrapper captures the
+refs-resolved string from inside the closure via a shared mutable cell."
+  (let ((resolved-cell (list nil)))
+    (lambda (the-matrix)
+      (let ((result (funcall closure the-matrix resolved-cell)))
+        (org-table-loeb--emit-debug debug-info result (car resolved-cell))
+        result))))
 ```
 
 **Capturing debug info** (at closure-construction time):
@@ -288,7 +298,14 @@ In `--make-calc-evaluator` and `--make-lisp-evaluator`, accept an optional `debu
                 :preprocessed preprocessed
                 :with-ranges with-ranges
                 :substituted substituted)))
+
+;; Inside the closure body (at thunk-force time), after refs are resolved
+;; but before calc-eval, capture the final resolved form:
+(when resolved-cell
+  (setcar resolved-cell refs-resolved))
 ```
+
+The `resolved-cell` parameter is a one-element mutable list passed from the debug wrapper into the closure. When debug is off, `resolved-cell` is nil and the `when` is a no-op. When debug is on, it captures the formula with actual cell values substituted in, which `--emit-debug` displays as the "Final" stage. This means the evaluator closures accept an optional `resolved-cell` parameter (defaulting to nil) in addition to `debug-stages`.
 
 **Wiring in `--make-cell-closure`**:
 
@@ -315,9 +332,12 @@ Subsequent for @3$2 (column $2):
   Raw:          vsum(@I..@II)
   After names:  vsum(@I..@II)
   After ranges: vsum([10, 20, 30])
-  Substituted:  vsum([10, 20, 30])
+  Substituted:  vsum([10, 20, 30])  (symbolic)
+  Final:        vsum([10, 20, 30])  (with cell values)
   Result:       60
 ```
+
+The "Substituted" stage shows the symbolic form captured at closure-construction time. The "Final" stage shows the formula with actual cell values resolved (captured inside the thunk via `resolved-cell`). For most formulas these are identical, but they differ when formulas reference other computed cells.
 
 ### Impact on architecture
 
