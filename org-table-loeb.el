@@ -72,6 +72,17 @@ Possible values are:
 (defvar org-table-relative-ref-may-cross-hline)
 (defvar org-table-duration-custom-format)
 (defvar org-table-duration-hour-zero-padding)
+(defvar org-table-named-field-locations)
+(defvar org-table-dlines)
+(defvar org-table-current-ncol)
+(defvar org-table-current-begin-pos)
+(defvar org-table-formula-create-columns)
+(defvar org-recalc-commands)
+(defvar org-table-use-standard-references)
+(defvar org-table-column-name-regexp)
+
+(defvar org-table-loeb--allow-cycles nil
+  "When non-nil, allow circular dependencies during iteration.")
 
 ;;; Loeb Core Functions
 
@@ -250,15 +261,18 @@ Logs a message when expansion fails to aid debugging."
               (error-message-string err))
      target)))
 
-(defun org-table-loeb--build-deps (formulas nrows ncols hline-positions &optional row-map)
+(defun org-table-loeb--build-deps (formulas nrows ncols hline-positions &optional row-map env)
   "Build dependency graph from FORMULAS alist.
 FORMULAS is an alist of (target . formula-string).
 TARGET is either \"@R$C\" for field formulas or \"$C\" for column formulas.
 NROWS, NCOLS, and HLINE-POSITIONS provide table context for expanding
 special refs.
 ROW-MAP is optional hash table mapping logical row numbers to matrix indices.
+ENV is optional environment alist with additional context such as
+`:special-rows'.
 Returns an alist of ((row . col) . list-of-deps)."
   (let ((deps nil)
+        (special-rows (alist-get :special-rows env))
         (env0 (list (cons :nrows nrows)
                     (cons :ncols ncols)
                     (cons :hline-positions hline-positions))))
@@ -322,8 +336,11 @@ Returns an alist of ((row . col) . list-of-deps)."
                        (cell (cons current-row current-col)))
                   ;; Skip header rows above first hline
                   ;; Skip if a field formula already targets this cell
+                  ;; Skip special rows (rows where first cell matches [_^!$/])
                   (unless (or (< current-row first-data-row)
-                              (member cell field-targets))
+                              (member cell field-targets)
+                              (and special-rows
+                                   (gethash current-row special-rows)))
                     (let* ((env (org-table-loeb--make-env
                                  current-row current-col nrows ncols
                                  hline-positions row-map))
@@ -1161,12 +1178,18 @@ Produces Lisp list expressions instead of Calc vector strings."
   "Preprocess FORMULA by expanding all special references.
 ENV contains evaluation context including :current-row, :current-col,
 :nrows, :ncols, :hline-positions.
+
+When ENV contains `:preprocessed' with a non-nil value, steps 2
+\(substitute-names) and 3 (expand first/last) are skipped because
+`org-table-loeb--preprocess-stored-formulas' has already applied them
+to the RHS.
+
 Returns formula with special references expanded to absolute @R$C form.
 
 Processing order:
 1. Convert Excel-style refs (A3 -> @3$1) if enabled
-2. Substitute named fields ($NAME, @NAME)
-3. Expand first/last references (@<, @>, $<, $>)
+2. Substitute named fields ($NAME, @NAME) [skipped when preprocessed]
+3. Expand first/last references (@<, @>, $<, $>) [skipped when preprocessed]
 4. Expand remote references (remote(table, ref))
 5. Expand hline references (@I, @II, @-I)
 6. Expand relative references (@+N, @-N)"
@@ -1175,6 +1198,7 @@ Processing order:
          (nrows (alist-get :nrows env))
          (ncols (alist-get :ncols env))
          (hline-positions (alist-get :hline-positions env))
+         (preprocessed (alist-get :preprocessed env))
          (result formula))
     ;; Step 1: Convert Excel-style references (A3 -> @3$1)
     ;; Only if org-table-use-standard-references is set
@@ -1185,10 +1209,14 @@ Processing order:
     ;; This uses org-table-column-names and org-table-local-parameters
     ;; which are set by org-table-analyze
     ;; Only call if org-table-column-name-regexp is set (i.e., table was analyzed)
-    (when (bound-and-true-p org-table-column-name-regexp)
-      (setq result (org-table-formula-substitute-names result)))
+    ;; Skip when preprocessed - already applied by preprocess-stored-formulas
+    (unless preprocessed
+      (when (bound-and-true-p org-table-column-name-regexp)
+        (setq result (org-table-formula-substitute-names result))))
     ;; Step 3: Expand first/last references (@<, @>, $<, $>)
-    (setq result (org-table-loeb--expand-first-last-refs result nrows ncols))
+    ;; Skip when preprocessed - already applied by preprocess-stored-formulas
+    (unless preprocessed
+      (setq result (org-table-loeb--expand-first-last-refs result nrows ncols)))
     ;; Step 4: Expand remote references
     (setq result (org-table-loeb--expand-remote-refs result))
     ;; Step 5: Expand hline references (@I, @II, @-I)
@@ -1477,6 +1505,8 @@ Returns a closure of type (matrix -> string)."
   (let* ((cell-key (format "@%d$%d" row col))
          (col-key (format "$%d" col))
          (hline-positions (alist-get :hline-positions env))
+         (special-rows (alist-get :special-rows env))
+         (cycle-cells (alist-get :cycle-cells env))
          ;; Column formulas skip header rows (above first hline)
          (first-data-row (if hline-positions
                              (1+ (car hline-positions))
@@ -1491,23 +1521,33 @@ Returns a closure of type (matrix -> string)."
                                       (string= cell-key
                                                (org-table-loeb--expand-formula-target target env)))
                             return expr)
-                   ;; Column formula (skip header rows)
-                   (when (>= row first-data-row)
+                   ;; Column formula (skip header rows and special rows)
+                   (when (and (>= row first-data-row)
+                              (not (and special-rows
+                                        (gethash row special-rows))))
                      (cdr (assoc col-key formulas))))))
-    (if formula
-        (let ((env-with-pos (cons (cons :current-row row)
-                                  (cons (cons :current-col col) env))))
-          (if (string-prefix-p "'(" formula)
-              (org-table-loeb--make-lisp-evaluator formula env-with-pos)
-            (org-table-loeb--make-calc-evaluator formula env-with-pos)))
-      ;; No formula - just return the literal value
-      (lambda (_matrix) value))))
+    (cond
+     ;; If this cell is in a cycle during iteration, return the initial value
+     ((and cycle-cells (gethash (cons row col) cycle-cells) formula)
+      (lambda (_matrix) value))
+     (formula
+      (let ((env-with-pos (cons (cons :current-row row)
+                                (cons (cons :current-col col) env))))
+        (if (string-prefix-p "'(" formula)
+            (org-table-loeb--make-lisp-evaluator formula env-with-pos)
+          (org-table-loeb--make-calc-evaluator formula env-with-pos))))
+     ;; No formula - just return the literal value
+     (t (lambda (_matrix) value)))))
 
 ;;; Main Entry Point
 
 (defun org-table-loeb--parse-formulas (tblfm-string)
   "Parse TBLFM-STRING into an alist of (target . formula).
-TARGET is either \"@R$C\" for field formulas or \"$C\" for column formulas."
+TARGET is either \"@R$C\" for field formulas or \"$C\" for column formulas.
+
+This function is retained for the programmatic API only.  The main
+recalculation path uses `org-table-get-stored-formulas' followed by
+`org-table-loeb--preprocess-stored-formulas'."
   (let ((formulas nil))
     (dolist (eq-str (split-string tblfm-string "::" t "[ \t]+"))
       (when (string-match
@@ -1542,6 +1582,158 @@ and values are 0-based matrix indices."
       (cl-incf matrix-idx))
     row-map))
 
+(defun org-table-loeb--compute-special-rows (table)
+  "Compute hash table of special row numbers in TABLE.
+Special rows are those where the first cell matches the pattern
+for Org table special rows: rows starting with `_', `^', `!', `$',
+or `/'.  These rows are skipped by column formulas.
+Returns a hash table mapping logical row numbers to t."
+  (let ((special-rows (make-hash-table :test 'eql))
+        (logical-row 0))
+    (dolist (row table)
+      (unless (eq row 'hline)
+        (cl-incf logical-row)
+        (when (and (listp row)
+                   (car row)
+                   (stringp (car row))
+                   (string-match-p "\\` *[_^!$/] *\\'" (car row)))
+          (puthash logical-row t special-rows))))
+    special-rows))
+
+(defun org-table-loeb--max-formula-column (formulas)
+  "Return the maximum column number targeted by any formula in FORMULAS.
+FORMULAS is an alist of (target . formula-string).
+Returns nil if no column targets are found."
+  (let ((max-col nil))
+    (dolist (entry formulas)
+      (let ((target (car entry)))
+        (when (string-match "\\$\\([0-9]+\\)" target)
+          (let ((col (string-to-number (match-string 1 target))))
+            (setq max-col (if max-col (max max-col col) col))))))
+    max-col))
+
+(defun org-table-loeb--maybe-create-columns (table ncols target-col)
+  "Pad TABLE rows to TARGET-COL columns if allowed.
+NCOLS is the current table width.  Checks `org-table-formula-create-columns'
+and either silently pads, warns, prompts, or errors.
+Always returns the (potentially padded) table."
+  (let ((extra (- target-col ncols)))
+    (if (<= extra 0)
+        table
+      ;; Need to create columns - check policy
+      (cond
+       ((null org-table-formula-create-columns)
+        (user-error "Missing columns in the table.  Aborting"))
+       ((eq org-table-formula-create-columns t)
+        ;; Silent creation - fall through
+        nil)
+       ((eq org-table-formula-create-columns 'warn)
+        (message "Warning: Out-of-bounds formula added columns"))
+       ((eq org-table-formula-create-columns 'prompt)
+        (unless (yes-or-no-p "Out-of-bounds formula.  Add columns? ")
+          (user-error "Missing columns in the table.  Aborting"))))
+      ;; Pad all rows with empty strings
+      (mapcar (lambda (row)
+                (if (eq row 'hline)
+                    'hline
+                  (append row (make-list extra ""))))
+              table))))
+
+(defun org-table-loeb--preprocess-stored-formulas (eqlist)
+  "Preprocess raw formula alist EQLIST from `org-table-get-stored-formulas'.
+This function mirrors the LHS/RHS preprocessing that the classic
+engine performs in `org-table-recalculate' before evaluating formulas.
+
+Steps:
+1. Per-formula expansion: RHS name/first-last substitution, LHS validation.
+2. Split into column formulas and field formulas.
+3. Expand field formula LHS ranges via `org-table-expand-lhs-ranges'.
+4. Resolve named field references to @R$C coordinates.
+5. Detect duplicate field formula targets.
+
+Returns the merged (column + field) formula alist with :preprocessed
+semantics (RHS already has name substitution and first/last expansion)."
+  (let (eqlcol eqlfield seen-fields)
+    ;; Step 1: Per-formula expansion
+    (dolist (eq eqlist)
+      (let* ((rhs (org-table-formula-substitute-names
+                   (org-table-formula-handle-first/last-rc (cdr eq))))
+             (old-lhs (car eq))
+             (lhs
+              (org-table-formula-handle-first/last-rc
+               (cond
+                ;; LHS is a hline relative reference - error
+                ((string-match "\\`@-?I+" old-lhs)
+                 (user-error "Can't assign to hline relative reference"))
+                ;; LHS is $< or $> - expand and check for overwrite
+                ((string-match "\\`\\$[<>]" old-lhs)
+                 (let ((new (org-table-formula-handle-first/last-rc
+                             old-lhs)))
+                   (when (assoc new eqlist)
+                     (user-error "\"%s=\" formula tries to overwrite \
+existing formula for column %s"
+                                 old-lhs
+                                 new))
+                   new))
+                (t old-lhs)))))
+        ;; Step 2: Split into column vs field formulas
+        (if (string-match-p "\\`\\$[0-9]+\\'" lhs)
+            (push (cons lhs rhs) eqlcol)
+          (push (cons lhs rhs) eqlfield))))
+    (setq eqlcol (nreverse eqlcol))
+
+    ;; Step 3: Expand ranges in LHS of field formulas
+    (setq eqlfield (org-table-expand-lhs-ranges (nreverse eqlfield)))
+
+    ;; Step 4: Named field resolution
+    ;; For field formulas where LHS is a name (not @R$C or $N),
+    ;; look up in org-table-named-field-locations and convert to @R$C
+    (setq eqlfield
+          (mapcar
+           (lambda (eq)
+             (let ((lhs (car eq))
+                   (rhs (cdr eq)))
+               (if (string-match-p "\\`[a-zA-Z][_a-zA-Z0-9]*\\'" lhs)
+                   ;; Named field: look up location
+                   (let ((location (assoc lhs org-table-named-field-locations)))
+                     (if location
+                         (let* ((line (nth 1 location))
+                                (col (nth 2 location))
+                                (dline (org-table-line-to-dline line)))
+                           (if dline
+                               (cons (format "@%d$%d" dline col) rhs)
+                             ;; Can't convert - keep name (will error later)
+                             eq))
+                       ;; Not found in named-field-locations - keep as-is
+                       eq))
+                 eq)))
+           eqlfield))
+
+    ;; Step 5: Duplicate detection for field formulas
+    (dolist (eq eqlfield)
+      (let* ((name (car eq))
+             (reference
+              (cond
+               ;; Already an @R$C reference
+               ((string-match "\\`@\\([0-9]+\\)\\$\\([0-9]+\\)\\'" name)
+                name)
+               ;; Named field that wasn't resolved (fallback)
+               ((string-match-p "\\`[a-zA-Z]" name)
+                (let ((loc (assoc name org-table-named-field-locations)))
+                  (if loc
+                      (format "@%d$%d"
+                              (org-table-line-to-dline (nth 1 loc))
+                              (nth 2 loc))
+                    name)))
+               (t name))))
+        (when (member reference seen-fields)
+          (user-error "Several field/range formulas try to set %s"
+                      reference))
+        (push reference seen-fields)))
+
+    ;; Return merged list: column formulas first, then field formulas
+    (append eqlcol eqlfield)))
+
 (defun org-table-loeb-recalculate (table formulas-alist &optional env)
   "Recalculate TABLE using loeb-based evaluation.
 TABLE is a list from `org-table-to-lisp'.
@@ -1556,21 +1748,33 @@ Returns a new table with all formulas evaluated."
          (row-map (org-table-loeb--build-row-map table))
          ;; Find hline positions for @I, @II references
          (hline-positions (org-table-loeb--find-hline-positions table))
+         ;; Compute special rows if not already provided
+         (special-rows (or (alist-get :special-rows env)
+                           (org-table-loeb--compute-special-rows table)))
          ;; Build complete environment with all needed context
          (env (append
                (list (cons :row-map row-map)
                      (cons :nrows nrows)
                      (cons :ncols ncols)
-                     (cons :hline-positions hline-positions))
+                     (cons :hline-positions hline-positions)
+                     (cons :special-rows special-rows))
                (or env nil)))
          ;; Build dependency graph for cycle detection
-         (deps (org-table-loeb--build-deps formulas-alist nrows ncols hline-positions row-map))
+         (deps (org-table-loeb--build-deps formulas-alist nrows ncols hline-positions row-map env))
          (cycles (org-table-loeb--detect-cycles deps)))
 
-    ;; Check for cycles
-    (when cycles
+    ;; Handle cycles: error unless iteration mode allows them
+    (cond
+     ((and cycles (not org-table-loeb--allow-cycles))
       (user-error "Circular dependency detected in table formulas: %S"
                   (car cycles)))
+     ((and cycles org-table-loeb--allow-cycles)
+      ;; Collect all cells in SCCs into a hash table for fast lookup
+      (let ((cycle-cells (make-hash-table :test 'equal)))
+        (dolist (scc cycles)
+          (dolist (cell scc)
+            (puthash cell t cycle-cells)))
+        (setq env (cons (cons :cycle-cells cycle-cells) env)))))
 
     ;; Build matrix of closures
     (let* ((data-row-idx 0)
@@ -1607,21 +1811,37 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
     (user-error "Not at a table"))
   (let* ((beg (org-table-begin))
          (end (org-table-end))
-         ;; Capture original table text for comparison (Issue 2)
+         ;; Capture original table text for comparison
          (original-table-text (buffer-substring-no-properties beg end))
          (table (org-table-to-lisp))
-         ;; Use org-table-get-stored-formulas to get formulas (Issue 1 & 3)
+         ;; Use org-table-get-stored-formulas to get formulas
          ;; This handles the first TBLFM line only and detects duplicate definitions
-         (formulas (org-table-get-stored-formulas)))
+         (raw-formulas (org-table-get-stored-formulas))
+         ;; Preprocess: expand LHS/RHS, split column/field, expand ranges, etc.
+         (formulas (when raw-formulas
+                     (org-table-loeb--preprocess-stored-formulas raw-formulas)))
+         ;; Compute special rows (rows where first cell matches [_^!$/])
+         (special-rows (org-table-loeb--compute-special-rows table))
+         ;; Build env with preprocessed flag and special-rows
+         (env (list (cons :preprocessed t)
+                    (cons :special-rows special-rows))))
     (if (null formulas)
         (message "No formulas to calculate")
-      (let ((result (org-table-loeb-recalculate table formulas)))
+      ;; Column creation: check if any formula targets a column beyond table width
+      (let* ((dims (org-table-loeb--table-dimensions table))
+             (ncols (cdr dims))
+             (max-target-col (org-table-loeb--max-formula-column formulas))
+             (table (if (and max-target-col (> max-target-col ncols))
+                        (org-table-loeb--maybe-create-columns
+                         table ncols max-target-col)
+                      table))
+             (result (org-table-loeb-recalculate table formulas env)))
         ;; Render result back to buffer
         (save-excursion
           (goto-char beg)
           (delete-region beg end)
           (org-table-loeb--render-table result))
-        ;; Only align if content changed (Issue 2)
+        ;; Only align if content changed
         (let ((new-end (org-table-end)))
           (unless (or noalign
                       (string= original-table-text
@@ -1644,31 +1864,66 @@ If NOALIGN is non-nil, do not re-align the table after recalculation."
 (declare-function org-table-analyze "org-table" ())
 (declare-function org-table-get-stored-formulas "org-table" (&optional noerror location))
 (declare-function org-table-formula-substitute-names "org-table" (f))
+(declare-function org-table-formula-handle-first/last-rc "org-table" (s))
 (declare-function org-table-convert-refs-to-rc "org-table" (s))
 (declare-function org-table-get-remote-range "org-table" (name-or-id form))
 (declare-function org-table-remote-reference-indirection "org-table" (s))
+(declare-function org-table-expand-lhs-ranges "org-table" (equations))
+(declare-function org-table-line-to-dline "org-table" (line &optional above))
 (declare-function org-table-goto-line "org-table" (n))
 (declare-function org-table-begin "org-table" ())
 (declare-function org-table-end "org-table" ())
 (declare-function org-table-to-lisp "org-table" (&optional txt))
 (declare-function org-at-table-p "org" (&optional table-type))
 (declare-function org-table-align "org-table" ())
-(defvar org-recalc-commands)
-(defvar org-table-use-standard-references)
-(defvar org-table-column-name-regexp)
+
+;; org-table-with-shrunk-columns is a macro defined in org-table.el.
+;; org-fold-core-ignore-modifications is a macro defined in org-fold-core.el.
+;; We need them available at compile time for macro expansion.
+(eval-when-compile
+  (require 'org-table nil t)
+  (require 'org-fold-core nil t))
+
+;; Declare functions used by the macro expansions, to silence
+;; byte-compiler warnings about functions that may not be available
+;; at compile time but will be at runtime.
+(declare-function org-table--list-shrunk-columns "org-table" ())
+(declare-function org-table-expand "org-table" (begin end))
+(declare-function org-table--shrink-columns "org-table" (columns begin end))
+(declare-function org-element-type "org-element" (node &optional anonymous))
+
+(defun org-table-loeb--iterate (&optional arg)
+  "Iterate the table until convergence using the loeb engine.
+The maximum number of iterations is 10, but a different value can
+be chosen with the prefix ARG."
+  (let ((imax (if arg (prefix-numeric-value arg) 10))
+        (i 0)
+        (lasttbl (buffer-substring (org-table-begin) (org-table-end)))
+        thistbl)
+    (catch 'exit
+      (while (< i imax)
+        (cl-incf i)
+        (let ((org-table-loeb--allow-cycles t))
+          (org-table-recalculate-loeb))
+        (setq thistbl (buffer-substring (org-table-begin) (org-table-end)))
+        (if (not (string= lasttbl thistbl))
+            (setq lasttbl thistbl)
+          (if (> i 1)
+              (message "Convergence after %d iterations" i)
+            (message "Table was already stable"))
+          (throw 'exit t)))
+      (user-error "No convergence after %d iterations" i))))
 
 (defun org-table-loeb--recalculate-advice (orig-fn &optional all noalign)
   "Dispatch to loeb engine when `org-table-formula-engine' is `loeb'.
 ORIG-FN is the original `org-table-recalculate' function.
 ALL and NOALIGN are passed through as in `org-table-recalculate'.
 
-When `org-table-formula-engine' is `loeb' and ALL is non-nil (but not
-`iterate' or \\='(16)), this advice intercepts the call and uses the
-loeb-based evaluation engine instead of the classic iterative engine."
-  (if (and (eq org-table-formula-engine 'loeb)
-           all
-           (not (or (eq all 'iterate) (equal all '(16)))))
-      ;; Loeb engine path
+When `org-table-formula-engine' is `loeb' and ALL is non-nil, this
+advice intercepts the call and uses the loeb-based evaluation engine
+instead of the classic iterative engine.  When ALL is `iterate' or
+\\='(16), the loeb engine iterates the table until convergence."
+  (if (and (eq org-table-formula-engine 'loeb) all)
       (progn
         ;; Replicate preamble from org-table-recalculate
         (unless (memq this-command org-recalc-commands)
@@ -1677,8 +1932,13 @@ loeb-based evaluation engine instead of the classic iterative engine."
           (user-error "Not at a table"))
         ;; Analyze table structure (required for org-table metadata)
         (org-table-analyze)
-        ;; Dispatch to loeb engine
-        (org-table-recalculate-loeb noalign))
+        (if (or (eq all 'iterate) (equal all '(16)))
+            ;; Iteration mode
+            (org-table-loeb--iterate)
+          ;; Normal recalculation with column-width cookie support
+          (org-fold-core-ignore-modifications
+           (org-table-with-shrunk-columns
+            (org-table-recalculate-loeb noalign)))))
     ;; Classic engine path - call original
     (funcall orig-fn all noalign)))
 

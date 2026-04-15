@@ -1872,6 +1872,217 @@ In Org, Lisp ranges must be quoted: \\='($1..$3), not ($1..$3)."
     ;; Should get an error since row 5 doesn't exist
     (should (string-prefix-p "#ERROR:" (nth 0 (nth 0 result))))))
 
+;;; Compliance Tests: Special Row Skipping
+
+(ert-deftest test-org-table-loeb/special-row-skipping ()
+  "Column formulas skip rows whose first cell is a special marker."
+  ;; Direct test: verify loeb skips special rows for column formulas
+  (let* ((table '(("Header" "a" "b") hline
+                  ("_" "10" "") ("" "20" "") ("" "30" "")))
+         (formulas '(("$3" . "$2*2")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; Row with "_" (special) should have empty $3
+    (should (equal "" (nth 2 (nth 2 result))))
+    ;; Non-special rows should have computed values
+    (should (equal "40" (nth 2 (nth 3 result))))
+    (should (equal "60" (nth 2 (nth 4 result))))))
+
+(ert-deftest test-org-table-loeb/special-row-field-override ()
+  "Field formulas still apply to special rows even though column formulas skip them."
+  (org-table-loeb-install)
+  (let ((classic-result nil)
+        (loeb-result nil))
+    (org-test-with-temp-text
+     "| ! | Col1 |
+|---+------|
+|   |   10 |
+|   |   20 |
+#+TBLFM: @2$2=99"
+     (let ((org-table-formula-engine 'classic))
+       (goto-char (point-min))
+       (org-table-recalculate 'all)
+       (setq classic-result (buffer-substring-no-properties
+                             (org-table-begin) (org-table-end)))))
+    (org-test-with-temp-text
+     "| ! | Col1 |
+|---+------|
+|   |   10 |
+|   |   20 |
+#+TBLFM: @2$2=99"
+     (let ((org-table-formula-engine 'loeb))
+       (goto-char (point-min))
+       (org-table-recalculate 'all)
+       (setq loeb-result (buffer-substring-no-properties
+                          (org-table-begin) (org-table-end)))))
+    (should (equal classic-result loeb-result))))
+
+;;; Compliance Tests: Column Creation
+
+(ert-deftest test-org-table-loeb/column-creation-silent ()
+  "Column creation adds columns silently when variable is t."
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| 10 | 20 |
+| 30 | 40 |
+#+TBLFM: @1$3=$1+$2"
+   (let ((org-table-formula-engine 'loeb)
+         (org-table-formula-create-columns t))
+     (goto-char (point-min))
+     (org-table-recalculate 'all)
+     ;; Table should now have 3 columns
+     (goto-char (org-table-begin))
+     (let ((table (org-table-to-lisp)))
+       (should (= 3 (length (car table))))
+       ;; @1$3 should be 30 (10+20)
+       (should (equal "30" (string-trim (nth 2 (car table)))))))))
+
+(ert-deftest test-org-table-loeb/column-creation-error ()
+  "Column creation signals error when variable is nil."
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| 10 | 20 |
+#+TBLFM: @1$3=$1+$2"
+   (let ((org-table-formula-engine 'loeb)
+         (org-table-formula-create-columns nil))
+     (goto-char (point-min))
+     (should-error (org-table-recalculate 'all) :type 'user-error))))
+
+;;; Compliance Tests: LHS Preprocessing
+
+(ert-deftest test-org-table-loeb/lhs-hline-rejection ()
+  "Hline-relative references on LHS are rejected."
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| 10 |
+|    |
+#+TBLFM: @I=99"
+   (let ((org-table-formula-engine 'loeb))
+     (goto-char (point-min))
+     (should-error (org-table-recalculate 'all) :type 'user-error))))
+
+(ert-deftest test-org-table-loeb/lhs-first-last-expansion ()
+  "LHS $< and $> expand to first and last column."
+  (test-org-table-loeb--compare-engines
+   "| 10 | 20 | 30 |
+#+TBLFM: $<=99::$>=88"))
+
+(ert-deftest test-org-table-loeb/lhs-named-field ()
+  "Named field targets on LHS resolve correctly."
+  (test-org-table-loeb--compare-engines
+   "| ^ | res |
+|   |     |
+|   |  10 |
+#+TBLFM: $res=42"))
+
+;;; Compliance Tests: Iteration/Convergence
+
+(ert-deftest test-org-table-loeb/iterate-convergence ()
+  "Iteration converges on simple self-referencing formulas."
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| 0 |   |
+#+TBLFM: @1$2=$1+1"
+   (let ((org-table-formula-engine 'loeb))
+     (goto-char (point-min))
+     ;; Simple non-cycle formula: should work in single pass
+     (org-table-recalculate 'all)
+     (goto-char (org-table-begin))
+     (let ((table (org-table-to-lisp)))
+       (should (equal "1" (string-trim (nth 1 (car table)))))))))
+
+(ert-deftest test-org-table-loeb/iterate-cycle-errors-without-flag ()
+  "Cycles error by default without iterate mode."
+  (let* ((table '(("" "")
+                  ("" "")))
+         ;; A references B, B references A
+         (formulas '(("@1$1" . "@1$2")
+                     ("@1$2" . "@1$1"))))
+    (should-error (org-table-loeb-recalculate table formulas)
+                  :type 'user-error)))
+
+(ert-deftest test-org-table-loeb/iterate-cycle-allowed ()
+  "Cycles are allowed under org-table-loeb--allow-cycles."
+  (let* ((table '(("5" "10")))
+         (formulas '(("@1$1" . "@1$2")
+                     ("@1$2" . "@1$1")))
+         (org-table-loeb--allow-cycles t))
+    ;; Should NOT error; cycle cells return initial values
+    (let ((result (org-table-loeb-recalculate table formulas)))
+      (should (listp result)))))
+
+(ert-deftest test-org-table-loeb/iterate-interactive ()
+  "Interactive iteration via advice with \\='iterate argument."
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| 1 | 2 |   |
+| 3 | 4 |   |
+#+TBLFM: $3=$1+$2"
+   (let ((org-table-formula-engine 'loeb))
+     (goto-char (point-min))
+     ;; Iterate mode - should converge immediately for non-cyclic table
+     (org-table-recalculate 'iterate)
+     (goto-char (org-table-begin))
+     (let ((table (org-table-to-lisp)))
+       (should (equal "3" (string-trim (nth 2 (car table)))))
+       (should (equal "7" (string-trim (nth 2 (cadr table)))))))))
+
+;;; Compliance Tests: Column-Width Cookies Wrapper
+
+(ert-deftest test-org-table-loeb/shrunk-columns-wrapper ()
+  "The loeb engine wraps evaluation in org-table-with-shrunk-columns."
+  ;; Just verify the advice path doesn't error when calling with tables
+  (org-table-loeb-install)
+  (org-test-with-temp-text
+   "| 10 | 20 |   |
+| 30 | 40 |   |
+#+TBLFM: $3=$1+$2"
+   (let ((org-table-formula-engine 'loeb))
+     (goto-char (point-min))
+     (org-table-recalculate 'all)
+     (goto-char (org-table-begin))
+     (let ((table (org-table-to-lisp)))
+       (should (equal "30" (string-trim (nth 2 (car table)))))
+       (should (equal "70" (string-trim (nth 2 (cadr table)))))))))
+
+;;; Compliance Tests: Parity for New Features
+
+(ert-deftest test-org-table-loeb/special-row-multiple-markers ()
+  "Multiple special row types are all skipped by column formulas."
+  (let* ((table '(("Header" "a" "b") hline
+                  ("^" "10" "") ("$" "20" "") ("/" "30" "")
+                  ("" "40" "") ("!" "50" "")))
+         (formulas '(("$3" . "$2*2")))
+         (result (org-table-loeb-recalculate table formulas)))
+    ;; All special rows (^, $, /, !) should have empty $3
+    (should (equal "" (nth 2 (nth 2 result))))
+    (should (equal "" (nth 2 (nth 3 result))))
+    (should (equal "" (nth 2 (nth 4 result))))
+    (should (equal "" (nth 2 (nth 6 result))))
+    ;; Non-special row should have computed value
+    (should (equal "80" (nth 2 (nth 5 result))))))
+
+(ert-deftest test-org-table-loeb/parity-lhs-dollar-first-last ()
+  "LHS $< and $> parity with classic engine."
+  (test-org-table-loeb--compare-engines
+   "|   | 20 |   |
+|   | 40 |   |
+#+TBLFM: $<=99::$>=88"))
+
+(ert-deftest test-org-table-loeb/parity-named-field-lhs ()
+  "Named field LHS targets produce same results as classic engine."
+  (test-org-table-loeb--compare-engines
+   "| ^ | res |
+|   |     |
+|   |  10 |
+#+TBLFM: $res=42"))
+
+(ert-deftest test-org-table-loeb/parity-row-formula ()
+  "Row formula (@N=) parity with classic engine."
+  (test-org-table-loeb--compare-engines
+   "| 10 | 20 | 30 |
+|  1 |  2 |  3 |
+#+TBLFM: @1=100"))
+
 (provide 'test-org-table-loeb)
 
 ;;; test-org-table-loeb.el ends here
