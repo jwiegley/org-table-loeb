@@ -37,11 +37,11 @@
     "org-mode": {
       "flake": false,
       "locked": {
-        "lastModified": 1773592779,
-        "narHash": "sha256-y+uIfF6AVkrFTz6JU1TIyCzl5Oy+KlEg1WpsQxBqpPY=",
+        "lastModified": 1776105095,
+        "narHash": "sha256-itup+6nH2ja/Ihl2DFanzFwn7f9nb7KDu4iF69DpLtw=",
         "ref": "main",
-        "rev": "7ed519bfa57cbfea637893f5a29c229e356eee40",
-        "revCount": 28662,
+        "rev": "d483e606597b3fbab41d563103dd660229e3a0b4",
+        "revCount": 28714,
         "type": "git",
         "url": "https://git.savannah.gnu.org/git/emacs/org-mode.git"
       },
