@@ -35,6 +35,11 @@ containing `$2` in column 2 read by `$4=$2+1`, makes
 `Spreadsheet error: endless reference in "..."` after 5000 substitutions in
 one formula.
 
+When the rescanned text grows on every round (a field containing `x@1$1y`
+read by `'(concat @1$1)`), the classic engine eventually fails with
+`invalid-regexp "Regular expression too big"`; the loeb engine signals the
+same `endless reference` error instead.
+
 ## DIFF-3: a reference to the trailing hline signals an error
 
 When the last line of a table is an hline, a field reference to it (`@II`
