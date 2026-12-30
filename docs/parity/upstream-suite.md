@@ -34,3 +34,11 @@ Notes:
   generates `org-loaddefs.el` there.  Without it one upstream test
   (`test-org-table/copy-down`) fails with either engine on an autoload of
   `org-clock`, which is unrelated to formulas.
+
+## Fuzz run of record
+
+`scripts/fuzz.sh /path/to/org-mode 1 20000 500` at commit 8386891, 2026-12-29:
+
+```
+total: 20000 seeds from 1, 0 divergences, 0 hangs, 0 skipped (Lisp nesting exhausted)
+```
