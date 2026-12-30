@@ -39,13 +39,13 @@
 ;;    reference substitution of every formula once, recording the
 ;;    fields it reads.
 ;; 3. Tarjan's algorithm splits the graph into strongly connected
-;;    components and returns them dependencies first, which is
-;;    a topological order of the components.
+;;    components.  A component with several fields, or a field
+;;    reading itself, is a circular reference.
 ;; 4. The loeb combinator ties the matrix to itself: each closure
-;;    becomes a thunk that receives the matrix of thunks.  The thunks
-;;    are forced in the topological order, so that a field outside
-;;    a cycle is computed once, from the final values of the fields
-;;    it reads.
+;;    becomes a thunk that receives the matrix of thunks.  Forcing
+;;    a thunk forces the thunks of the fields it reads, so that
+;;    a field outside a cycle is computed once, from the final values
+;;    of the fields it reads, whatever the order of the formulas.
 ;; 5. Fields in a cycle cannot have such a value.  They are computed
 ;;    like the classic engine computes them: one sweep, in the order
 ;;    of the classic engine, where a field reads the previous value
@@ -941,7 +941,9 @@ EQLIST is an alist of (TARGET . FORMULA) as returned by
 `org-table-get-stored-formulas'.  LINE is the line of point.
 
 Return a list of (LINE COLUMN SPEC) in the order in which the classic
-engine computes these fields.  The list may end with an element
+engine computes these fields.  An element (LINE COLUMN SPEC t) is
+a formula which is evaluated without a field to store its result.
+The list may end with an element
 \(error . DATA) for an error which the classic engine signals at this
 point of the recalculation.  The lines of TBL are extended with the
 columns which the formulas create.
@@ -1069,9 +1071,14 @@ Aborting"))))
                        (throw 'stop nil)))))
               (when create (org-table-loeb--extend-row tbl l column))
               ;; Without the permission to create it, a field beyond
-              ;; the end of its line is not computed.
-              (when (<= column (org-table-loeb--row-length tbl l))
-                (push (list l column spec) plan))
+              ;; the end of its line is not created.  The classic
+              ;; engine evaluates its formula all the same, with
+              ;; point after the last field, and drops the result.
+              (let ((n (org-table-loeb--row-length tbl l)))
+                (push (if (<= column n)
+                          (list l column spec)
+                        (list l (1+ n) spec t))
+                      plan))
               (setq point-line l))))))
     (nreverse plan)))
 
@@ -1086,13 +1093,16 @@ CELL is the index of a field of TBL, whose lines have WIDTH fields."
 
 (defun org-table-loeb--compute (tbl plan &optional graph-only)
   "Compute the fields of TBL listed in PLAN.
-PLAN is the value of `org-table-loeb--plan'.
+PLAN is the value of `org-table-loeb--plan'.  Each of its entries is
+a node of the computation: one formula applied to one field.  Nodes
+are numbered in the order of PLAN, which is the order in which the
+classic engine applies them.
 
 Return a plist with the following properties:
 
 :results  List of (LINE COLUMN VALUE) for the fields computed, in the
-          order of PLAN, up to the first field whose formula
-          signaled an error.
+          order of PLAN, up to the first node whose formula signaled
+          an error.
 :error    The data of that error, as in `condition-case', or nil.
 :failed-field  List (LINE COLUMN) of the field whose formula signaled
           that error, if any.
@@ -1105,27 +1115,40 @@ When GRAPH-ONLY is non-nil, only analyze the dependencies: the
 result has no :results and no :error."
   (let* ((lines (org-table-loeb--table-lines tbl))
          (nlines (length lines))
-         (width (max 1 (cl-loop for row across lines
-                                maximize (if (vectorp row) (length row) 0))))
+         (entries (cl-remove 'error plan :key #'car))
+         (stop (cdr (assq 'error plan)))
+         (count (length entries))
+         (width (max 1
+                     (cl-loop for row across lines
+                              maximize (if (vectorp row) (length row) 0))
+                     (cl-loop for entry in entries
+                              maximize (nth 1 entry) into column
+                              finally return (or column 0))))
          (size (* nlines width))
-         ;; Per field: its formulas, its position in the classic
-         ;; order, the formula fields it reads, its substituted
-         ;; formula when that is already final, the id of its cycle,
-         ;; whether it is being computed, the error its formula
-         ;; signaled, and its value before normalization.
-         (forms (make-vector size nil))
-         (order (make-vector size nil))
-         (deps (make-vector size nil))
-         (cache (make-vector size nil))
-         (scc (make-vector size nil))
-         (running (make-bool-vector size nil))
-         (errors (make-vector size nil))
-         (raw (make-vector size nil))
+         ;; Per node: its field, formula, the previous node for the
+         ;; same field, whether its field does not exist, the nodes
+         ;; it reads, its substituted formula when that is already
+         ;; final, the id of its cycle, whether it reads its own
+         ;; field, its state, the error it signaled, its value, and
+         ;; whether its dependencies have been visited.
+         (node-cell (make-vector count 0))
+         (node-spec (make-vector count nil))
+         (node-prev (make-vector count nil))
+         (node-phantom (make-bool-vector count nil))
+         (node-deps (make-vector count nil))
+         (node-cache (make-vector count nil))
+         (node-scc (make-vector count nil))
+         (node-self (make-bool-vector count nil))
+         (node-state (make-vector count nil))
+         (node-error (make-vector count nil))
+         (node-raw (make-vector count nil))
+         (visited (make-bool-vector count nil))
+         ;; Per field: its last node, a mark for the analysis, and
+         ;; the node at which the field comes into existence: 0 for
+         ;; the fields of the table, the node of the formula creating
+         ;; its column for others.
+         (last (make-vector size nil))
          (seen (make-vector size nil))
-         ;; The position in the classic order at which a field comes
-         ;; into existence: 0 for the fields of the table, and the
-         ;; position of the formula which creates its column for the
-         ;; others.
          (born (make-vector size 0))
          (lengths (copy-sequence
                    (or (org-table-loeb--table-lengths tbl)
@@ -1133,88 +1156,110 @@ result has no :results and no :error."
                                (lambda (row)
                                  (if (vectorp row) (length row) 0))
                                lines))))
-         (position 0)
          (resolve-forward org-table-loeb-resolve-forward-references)
-         ;; The number of fields of line L when the classic engine
-         ;; computes the field at position O.
+         ;; The number of fields of line L when node X is computed.
          (length-at
-          (lambda (l o)
+          (lambda (l x)
             (let ((n (if (vectorp (aref lines l)) (length (aref lines l)) 0)))
               (while (and (> n 0)
-                          (> (aref born (+ (* l width) (1- n))) o))
+                          (> (aref born (+ (* l width) (1- n))) x))
                 (cl-decf n))
               n)))
-         cells components cycles forward stop)
-    ;; Register the formulas.
-    (dolist (entry plan)
-      (if (eq (car entry) 'error)
-          (setq stop (cdr entry))
-        (pcase-let ((`(,line ,column ,spec) entry))
-          (let ((cell (+ (* line width) (1- column))))
-            (if (aref forms cell)
-                (aset forms cell (append (aref forms cell) (list spec)))
-              (aset forms cell (list spec))
-              (aset order cell (cl-incf position))
-              (push cell cells))
-            (cl-loop for c from (1+ (aref lengths line)) to column
-                     do (aset born (+ (* line width) (1- c))
-                              (aref order cell)))
-            (aset lengths line (max (aref lengths line) column))))))
-    (setq cells (nreverse cells))
-    ;; Find what each formula reads by substituting its references
+         ;; The node whose value node X gets when reading field CELL,
+         ;; or nil when it gets the text of the table.
+         (resolve
+          (lambda (cell x)
+            (if (= cell (aref node-cell x))
+                ;; A formula reads its own field as it is before the
+                ;; formula is applied.
+                (aref node-prev x)
+              (let ((node (aref last cell)))
+                (while (and node
+                            (or (aref node-phantom node)
+                                (eq (aref node-state node) 'running)
+                                ;; A node which the classic engine
+                                ;; computes later.
+                                (and (> node x)
+                                     (or (not resolve-forward)
+                                         (and (aref node-scc node)
+                                              (eq (aref node-scc node)
+                                                  (aref node-scc x)))))))
+                  (setq node (aref node-prev node)))
+                node))))
+         (index 0)
+         components cycles forward)
+    ;; Register the nodes.
+    (dotimes (l nlines)
+      (cl-loop for c from (aref lengths l) below width
+               do (aset born (+ (* l width) c) most-positive-fixnum)))
+    (pcase-dolist (`(,line ,column ,spec ,phantom) entries)
+      (let ((cell (+ (* line width) (1- column))))
+        (aset node-cell index cell)
+        (aset node-spec index spec)
+        (aset node-prev index (aref last cell))
+        (aset last cell index)
+        (if phantom
+            (aset node-phantom index t)
+          (cl-loop for c from (aref lengths line) below column
+                   do (aset born (+ (* line width) c) index))
+          (aset lengths line (max (aref lengths line) column))))
+      (cl-incf index))
+    ;; Find what each node reads by substituting its references
     ;; against the current text of the table.
-    (dolist (cell cells)
-      (let* ((line (/ cell width))
+    (dotimes (x count)
+      (let* ((cell (aref node-cell x))
+             (line (/ cell width))
              (column (1+ (% cell width)))
-             (specs (aref forms cell))
              (found nil)
-             (substituted nil)
-             (len (lambda (l) (funcall length-at l (aref order cell))))
+             (len (lambda (l) (funcall length-at l x)))
              (get (lambda (l c)
                     (let ((value (and (<= c (funcall len l))
                                       (org-table-loeb--old tbl l c))))
                       (when value
                         (let ((other (+ (* l width) (1- c))))
-                          (when (and (aref forms other)
-                                     (not (eq (aref seen other) cell)))
-                            (aset seen other cell)
+                          (when (and (aref last other)
+                                     (not (eq (aref seen other) x)))
+                            (aset seen other x)
                             (push other found))))
-                      value))))
-        (dolist (spec specs)
-          (setq substituted
-                (condition-case nil
-                    (org-table-loeb--substitute spec tbl line column get len)
-                  (error nil))))
-        (aset deps cell found)
+                      value)))
+             (substituted
+              (condition-case nil
+                  (org-table-loeb--substitute
+                   (aref node-spec x) tbl line column get len)
+                (error nil)))
+             (deps nil))
         (dolist (other found)
-          (when (> (aref order other) (aref order cell))
-            (setq forward t)))
-        ;; A formula which reads no other formula field does not need
-        ;; to be substituted again.
-        (when (and substituted (null (cdr specs))
-                   (or (null found) (equal found (list cell))))
-          (aset cache cell substituted))))
-    ;; Split the fields into strongly connected components,
-    ;; dependencies first.
+          (when (= other cell) (aset node-self x t))
+          (let ((node (funcall resolve other x)))
+            (when node
+              (push node deps)
+              (when (> node x) (setq forward t)))))
+        (aset node-deps x deps)
+        ;; A formula which reads no other node does not need to be
+        ;; substituted again.
+        (when (and substituted (null deps))
+          (aset node-cache x substituted))))
+    ;; Find the circular references.
     (setq components
-          (org-table-loeb--tarjan-scc (lambda (cell) (aref deps cell)) cells))
+          (org-table-loeb--tarjan-scc (lambda (x) (aref node-deps x))
+                                      (number-sequence 0 (1- count))))
     (let ((id 0))
       (dolist (component components)
         (cond
          ((cdr component)
           (cl-incf id)
-          (dolist (cell component) (aset scc cell id))
-          (push (sort (copy-sequence component)
-                      (lambda (a b) (< (aref order a) (aref order b))))
-                cycles))
-         ((memq (car component) (aref deps (car component)))
+          (dolist (x component) (aset node-scc x id))
+          (push (sort (copy-sequence component) #'<) cycles))
+         ((aref node-self (car component))
           (push component cycles)))))
     (setq cycles
           (mapcar (lambda (cycle)
-                    (mapcar (lambda (cell)
-                              (org-table-loeb--cell-name tbl width cell))
-                            cycle))
-                  (nreverse cycles)))
+                    (delete-dups
+                     (mapcar (lambda (x)
+                               (org-table-loeb--cell-name
+                                tbl width (aref node-cell x)))
+                             cycle)))
+                  (sort cycles (lambda (a b) (< (car a) (car b))))))
     (if graph-only
         (list :cycles cycles :forward forward)
       (when (and cycles (not org-table-loeb-allow-cycles))
@@ -1223,92 +1268,97 @@ result has no :results and no :error."
                       (mapconcat #'identity
                                  (append cycle (list (car cycle)))
                                  " -> "))))
-      ;; Build the matrix of closures and tie the knot.
-      (let ((fs (copy-sequence lines)))
-        (dotimes (l nlines)
-          (when (vectorp (aref fs l))
-            (aset fs l (copy-sequence (aref fs l)))))
-        (dolist (cell cells)
-          (let* ((line (/ cell width))
-                 (column (1+ (% cell width)))
-                 (specs (aref forms cell)))
-            (aset
-             (aref fs line) (1- column)
-             (lambda (matrix)
-               (let* ((self (aref (aref lines line) (1- column)))
-                      (value nil)
-                      (len (lambda (l)
-                             (funcall length-at l (aref order cell))))
-                      (get
-                       (lambda (l c)
-                         (let ((row (aref lines l)))
-                           (when (and (>= c 1) (<= c (funcall len l)))
-                             (let ((other (+ (* l width) (1- c)))
-                                   (old (aref row (1- c))))
-                               (cond
-                                ;; A plain field.
-                                ((null (aref forms other)) old)
-                                ;; A formula reads its own field as it
-                                ;; is before the formula is applied.
-                                ((= other cell) self)
-                                ((aref errors other)
-                                 (signal (car (aref errors other))
-                                         (cdr (aref errors other))))
-                                ;; A circular reference which the
-                                ;; dependency analysis did not see.
-                                ((aref running other) old)
-                                ;; A field of the same cycle which the
-                                ;; classic engine computes later.
-                                ((and (> (aref order other)
-                                         (aref order cell))
-                                      (or (not resolve-forward)
-                                          (and (aref scc other)
-                                               (eq (aref scc other)
-                                                   (aref scc cell)))))
-                                 old)
-                                (t
-                                 (thunk-force
-                                  (aref (aref matrix l) (1- c)))))))))))
-                 (aset running cell t)
-                 (unwind-protect
-                     (dolist (spec specs)
-                       (let ((form (or (aref cache cell)
-                                       (org-table-loeb--substitute
-                                        spec tbl line column get len))))
-                         (setq value (org-table-loeb--evaluate
-                                      spec (car form) (cdr form)
-                                      tbl line column (aref order cell)))
-                         (setq self (org-table-loeb--normalize value))))
-                   (aset running cell nil))
-                 (aset raw cell value)
-                 self)))))
-        (let ((matrix (org-table-loeb--loeb fs #'org-table-loeb--vmap)))
-          ;; Force the thunks, dependencies first.  Inside a cycle,
-          ;; follow the order of the classic engine.
-          (dolist (component components)
-            (dolist (cell (if (cdr component)
-                              (sort component
-                                    (lambda (a b)
-                                      (< (aref order a) (aref order b))))
-                            component))
-              (condition-case err
-                  (thunk-force (aref (aref matrix (/ cell width))
-                                     (% cell width)))
-                (error (aset errors cell err)))))))
-      ;; Collect the values in the order of the classic engine, up to
-      ;; the first error.
-      (let (results failure failed-field)
+      ;; Build the closures and tie the knot.
+      (let* ((fs (make-vector count nil))
+             failure failed thunks)
+        (dotimes (x count)
+          (aset
+           fs x
+           (lambda (thunks)
+             (let* ((cell (aref node-cell x))
+                    (line (/ cell width))
+                    (column (1+ (% cell width)))
+                    (spec (aref node-spec x))
+                    (len (lambda (l) (funcall length-at l x)))
+                    (get
+                     (lambda (l c)
+                       (when (and (>= c 1) (<= c (funcall len l)))
+                         (let ((node (funcall resolve
+                                              (+ (* l width) (1- c)) x)))
+                           (cond
+                            ((null node) (aref (aref lines l) (1- c)))
+                            ;; The formula of that field failed: so
+                            ;; does this one.
+                            ((aref node-error node)
+                             (signal (car (aref node-error node))
+                                     (cdr (aref node-error node))))
+                            (t (thunk-force (aref thunks node)))))))))
+               (aset node-state x 'running)
+               (condition-case err
+                   (let* ((form (or (aref node-cache x)
+                                    (org-table-loeb--substitute
+                                     spec tbl line column get len)))
+                          (value (org-table-loeb--evaluate
+                                  spec (car form) (cdr form)
+                                  tbl line column x)))
+                     (aset node-raw x value)
+                     (aset node-state x 'done)
+                     (org-table-loeb--normalize value))
+                 (error
+                  (aset node-state x nil)
+                  (aset node-error x err)
+                  (signal (car err) (cdr err))))))))
+        (setq thunks
+              (org-table-loeb--loeb
+               fs (lambda (fn closures) (cl-map 'vector fn closures))))
+        ;; Force the thunks in the order of the classic engine, and
+        ;; stop at the first error like it does.  Before a node, force
+        ;; the nodes it reads, walking the dependencies with an
+        ;; explicit stack so that a long chain of forward references
+        ;; does not exhaust `max-lisp-eval-depth'.
         (catch 'failed
-          (dolist (cell cells)
-            (when (aref errors cell)
-              (setq failure (aref errors cell))
-              (setq failed-field (list (/ cell width) (1+ (% cell width))))
-              (throw 'failed nil))
-            (push (list (/ cell width) (1+ (% cell width)) (aref raw cell))
-                  results)))
-        (list :results (nreverse results)
+          (dotimes (x count)
+            (when (and forward (aref node-deps x))
+              (let ((stack (list (cons x (aref node-deps x)))))
+                (while stack
+                  (let* ((frame (car stack))
+                         (v (car frame))
+                         (next nil))
+                    (while (and (not next) (cdr frame))
+                      (let ((d (cadr frame)))
+                        (setcdr frame (cddr frame))
+                        (unless (or (aref visited d)
+                                    (aref node-state d)
+                                    (aref node-error d)
+                                    ;; Read as it was, see `resolve'.
+                                    (and (> d v)
+                                         (aref node-scc d)
+                                         (eq (aref node-scc d)
+                                             (aref node-scc v))))
+                          (setq next d))))
+                    (if next
+                        (progn (aset visited next t)
+                               (push (cons next (aref node-deps next)) stack))
+                      (pop stack)
+                      (unless (= v x)
+                        (condition-case nil
+                            (thunk-force (aref thunks v))
+                          (error nil))))))))
+            (condition-case err
+                (thunk-force (aref thunks x))
+              (error (setq failure err failed x)
+                     (throw 'failed nil)))))
+        (list :results
+              (cl-loop for x from 0 below (or failed count)
+                       unless (aref node-phantom x)
+                       collect (let ((cell (aref node-cell x)))
+                                 (list (/ cell width) (1+ (% cell width))
+                                       (aref node-raw x))))
               :error (or failure stop)
-              :failed-field failed-field
+              :failed-field
+              (and failed (not (aref node-phantom failed))
+                   (let ((cell (aref node-cell failed)))
+                     (list (/ cell width) (1+ (% cell width)))))
               :cycles cycles
               :forward forward)))))
 

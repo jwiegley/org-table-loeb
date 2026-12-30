@@ -66,3 +66,15 @@ With `org-table-loeb-allow-cycles` set to nil (not the default), a circular
 reference, including a formula reading its own field, signals a `user-error`
 naming the fields.  `org-table-loeb-show-cycles` lists them without
 recalculating.
+
+## DIFF-7: where exhausted Lisp nesting surfaces
+
+Not intentional, but unavoidable.  A symbolic Calc result can double in size
+on every pass (`$2=$1*@#-$0` over text fields).  After a few passes Calc
+exceeds `max-lisp-eval-depth`.  Whether that happens inside Calc, giving
+`#ERROR` in the field, or just outside it, signaling
+`excessive-lisp-nesting`, depends on how deep the call stack already is,
+and the two engines call Calc from different depths.  The same holds for
+the classic engine alone when it is byte-compiled or not, or called from
+a deeper stack.  The differential fuzzer reports such seeds as skipped
+rather than comparing them.
