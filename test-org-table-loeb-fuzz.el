@@ -48,39 +48,6 @@ Values are random integers 1-100.  Includes a header row and one hline."
                                           collect (number-to-string
                                                    (fuzz--random-int 1 100))))))))
 
-;;; Fuzz: parse-refs never crashes
-
-(ert-deftest test-org-table-loeb/fuzz-parse-refs-valid ()
-  "Fuzz: parse-refs handles randomly generated valid references."
-  (dotimes (_ 500)
-    (let* ((row (fuzz--random-int 1 50))
-           (col (fuzz--random-int 1 20))
-           (ref (format "@%d$%d" row col))
-           (result (org-table-loeb--parse-refs ref)))
-      (should (equal result (list (cons row col)))))))
-
-(ert-deftest test-org-table-loeb/fuzz-parse-refs-ranges ()
-  "Fuzz: parse-refs handles randomly generated range references."
-  (dotimes (_ 500)
-    (let* ((r1 (fuzz--random-int 1 20))
-           (c1 (fuzz--random-int 1 10))
-           (r2 (fuzz--random-int r1 30))
-           (c2 (fuzz--random-int c1 15))
-           (ref (format "@%d$%d..@%d$%d" r1 c1 r2 c2))
-           (result (org-table-loeb--parse-refs ref)))
-      (should (listp result)))))
-
-(ert-deftest test-org-table-loeb/fuzz-parse-refs-garbage ()
-  "Fuzz: parse-refs returns nil for random garbage strings."
-  (dotimes (_ 200)
-    (let* ((len (fuzz--random-int 1 30))
-           (chars "abcdefghijklmnopqrstuvwxyz0123456789!@#%^&*()_+-=")
-           (garbage (apply #'string
-                           (cl-loop for _ from 1 to len
-                                    collect (aref chars (random (length chars)))))))
-      ;; Must not signal an error
-      (org-table-loeb--parse-refs garbage))))
-
 ;;; Fuzz: recalculate on random tables
 
 (ert-deftest test-org-table-loeb/fuzz-recalculate-addition ()
@@ -165,9 +132,15 @@ Values are random integers 1-100.  Includes a header row and one hline."
                      collect (cons (format "@%d$2" (1+ r))
                                    (format "@%d$2+1"
                                            (+ 2 (mod r nrows)))))))
-      (should-error
-       (org-table-loeb-recalculate table formulas)
-       :type 'user-error))))
+      (let ((org-table-loeb-allow-cycles nil))
+        (should-error
+         (org-table-loeb-recalculate table formulas)
+         :type 'user-error))
+      ;; When cycles are allowed, the sweep of the classic engine
+      ;; gives every field a value.
+      (let ((org-table-loeb-allow-cycles t))
+        (should (= (length (org-table-loeb-recalculate table formulas))
+                   (length table)))))))
 
 (provide 'test-org-table-loeb-fuzz)
 ;;; test-org-table-loeb-fuzz.el ends here

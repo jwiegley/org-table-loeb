@@ -1,10 +1,19 @@
 {
   "version": 1,
-  "note": "Run 'scripts/check-perf.sh update' to regenerate with real timings",
   "benchmarks": {
-    "parse-refs-simple": {"time_per_run": 1.0},
-    "parse-refs-range": {"time_per_run": 1.0},
-    "recalculate-10-rows": {"time_per_run": 1.0},
-    "recalculate-100-rows": {"time_per_run": 1.0}
+    "recalculate-10-rows": {
+      "iterations": 100,
+      "total_time": 0.238442,
+      "time_per_run": 0.00238442,
+      "gc_count": 9,
+      "gc_time": 0.075513
+    },
+    "recalculate-100-rows": {
+      "iterations": 10,
+      "total_time": 0.212814,
+      "time_per_run": 0.0212814,
+      "gc_count": 9,
+      "gc_time": 0.07667700000000001
+    }
   }
 }

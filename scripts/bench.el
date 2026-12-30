@@ -42,13 +42,6 @@
   "Run all benchmarks and print JSON to stdout."
   (setq bench--results nil)
 
-  ;; Reference parsing
-  (bench--record "parse-refs-simple" 10000
-    (lambda () (org-table-loeb--parse-refs "@2$3")))
-
-  (bench--record "parse-refs-range" 10000
-    (lambda () (org-table-loeb--parse-refs "@1$1..@5$3")))
-
   ;; Small table recalculation
   (let ((table (bench--make-table 10))
         (formulas '(("$3" . "$1+$2"))))
