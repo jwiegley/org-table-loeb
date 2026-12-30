@@ -1,0 +1,4 @@
+constants.el is Carsten Dominik's constants package, version 2.11a,
+copied unmodified from https://github.com/cdominik/constants-for-Emacs
+(GPL-3.0-or-later).  It is only loaded by the test suite, to check
+that both table engines resolve its constants and units the same way.

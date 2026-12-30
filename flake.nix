@@ -113,7 +113,7 @@
 
           # Indentation / formatting consistency
           indent = mkEmacsCheck "indent" ''
-            for f in ${src}/org-table-loeb.el ${src}/test-org-table-loeb.el; do
+            for f in ${src}/org-table-loeb.el ${src}/test-org-table-loeb.el ${src}/test-org-table-loeb-parity.el; do
               emacs -Q --batch \
                 --eval "
             (progn
@@ -148,6 +148,18 @@
               -l org-test \
               -l ${src}/test-org-table-loeb.el \
               -f ert-run-tests-batch-and-exit
+          '';
+
+          # Parity with the classic engine, including remote references
+          # across files and constants.el
+          parity = mkEmacsCheck "parity" ''
+            export HOME=$TMPDIR
+            emacs -Q --batch \
+              -L ${src} -L ${orgLisp} -L ${orgTest} \
+              -l org-table-loeb \
+              -l org-test \
+              -l ${src}/test-org-table-loeb-parity.el \
+              --eval '(ert-run-tests-batch-and-exit "test-org-table-loeb-parity/")'
           '';
 
           # Fuzz / property-based tests
