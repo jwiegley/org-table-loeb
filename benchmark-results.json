@@ -3,17 +3,17 @@
   "benchmarks": {
     "recalculate-10-rows": {
       "iterations": 100,
-      "total_time": 0.22806099999999999,
-      "time_per_run": 0.0022806099999999998,
+      "total_time": 0.225104,
+      "time_per_run": 0.00225104,
       "gc_count": 10,
-      "gc_time": 0.081759
+      "gc_time": 0.080909
     },
     "recalculate-100-rows": {
       "iterations": 10,
-      "total_time": 0.186723,
-      "time_per_run": 0.0186723,
+      "total_time": 0.185619,
+      "time_per_run": 0.0185619,
       "gc_count": 8,
-      "gc_time": 0.06444799999999999
+      "gc_time": 0.06442
     }
   }
 }

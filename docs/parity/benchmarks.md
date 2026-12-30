@@ -64,7 +64,7 @@ needs one pass per link of the longest dependency chain.
 
 This is not a configuration users run, and it is reported for
 completeness: with both engines interpreted, the loeb engine is slower in
-8 of the 15 cases (0.61x to 0.82x) and faster in 7.  The dependency
+9 of the 15 cases (0.61x to 0.83x) and faster in 6.  The dependency
 bookkeeping of the loeb engine is Lisp code which the interpreter runs
 about four times slower than the byte-code, while the classic engine
 spends most of its time in C primitives (`re-search-forward`,
