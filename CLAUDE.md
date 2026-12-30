@@ -27,6 +27,13 @@ emacs -Q --batch -L $O/lisp -L $O/testing -L . -l org-test \
 
 # Ihor Radchenko's differential harness (exit 1 on any divergence)
 emacs -Q --batch -L $O/lisp -L $O/testing -L . -l scripts/compare-loeb.el
+
+# Parity tests (one per inventory item), Org's own suite, fuzzer, benchmarks
+emacs -Q --batch -L $O/lisp -L $O/testing -L . -l org-test \
+      -l test-org-table-loeb-parity -f ert-run-tests-batch-and-exit
+scripts/run-upstream-tests.sh $O
+scripts/fuzz.sh $O 1 20000 500          # (fuzz-diff-show SEED) reproduces one
+emacs -Q --batch -L $O/lisp -L . -l scripts/bench-engines.el
 ```
 
 Remove `org-table-loeb.elc` after compiling, or tests load the stale file.
@@ -49,7 +56,7 @@ org-table-recalculate (advised)
         │   ├── org-table-loeb--substitute         references -> values (through a getter)
         │   │   ├── org-table-loeb--range              org-table-get-range on the struct
         │   │   └── org-table-loeb--remote             cached org-table-get-remote-range
-        │   ├── org-table-loeb--tarjan-scc         iterative Tarjan, topological order
+        │   ├── org-table-loeb--tarjan-scc         iterative Tarjan, finds the cycles
         │   ├── org-table-loeb--loeb               the combinator
         │   └── org-table-loeb--evaluate           Calc / Lisp, durations, format
         └── org-table-loeb--store              write results with org-table-justify-field-maybe
@@ -79,12 +86,14 @@ Inside the closure of field X, reading field Y gives:
 | Y is | value |
 |------|-------|
 | not a formula target | its text |
-| X itself | the text before X's formula (self-reference) |
+| X itself | the value before X's formula: the previous node of that field, or its text |
 | in X's cycle and later in classic order | its old text |
 | later in classic order, and `org-table-loeb-resolve-forward-references` is nil | its old text |
 | anything else | `thunk-force`, the new value |
 
-Thunks are forced SCC by SCC in Tarjan order, and inside an SCC in classic order. A field that is the target of several formulas (e.g. `$<<` and `$>` naming one column) applies them in sequence.
+The unit of computation is a **node**: one formula applied to one field, numbered in classic order. A field that is the target of several formulas (e.g. `$<<` and `$>` naming one column) has several nodes chained by `node-prev`; a reader gets the last node that classic would have applied by then (`resolve`). A field formula whose column may not be created is a *phantom* node: evaluated (it can signal), never stored, never read.
+
+Thunks are forced in classic order, and the pass stops at the first error, as classic does. Before a node is forced, the nodes it reads are forced through an explicit stack, so a long forward chain does not hit `max-lisp-eval-depth`. Tarjan is only used to find cycles (`node-scc`, `org-table-loeb-cycles`).
 
 Columns created by formulas do not exist for formulas that come earlier in classic order (`born`, `length-at`).
 
@@ -96,7 +105,7 @@ Values are normalized (`org-table-loeb--normalize`: newlines removed, trimmed) b
 
 - `org-table-loeb--table`: `lines` (vector indexed by table line; `hline` or vector of field strings), `dline-numbers`, `remote-cache`, `goto` (move point to a field, for Lisp formulas), `line-count`, `lengths`.
 - `org-table-loeb--spec`: parsed formula: `body`, `orig`, `format`, `calc-modes`, `numbers`, `keep-empty`, `lispp` (`t` or `literal`), `duration`, `duration-format`.
-- Field index in `--compute`: `line * width + column - 1`.
+- In `--compute`: field index is `line * width + column - 1`; per-node vectors `node-cell`, `node-spec`, `node-prev`, `node-phantom`, `node-deps`, `node-cache`, `node-scc`, `node-state`, `node-error`, `node-raw`; per-field `last` (last node) and `born` (node that creates the field).
 
 Line indices are table-relative buffer lines (as in `org-table-dlines`), so `org-table--descriptor-line` and `org-table-line-to-dline` are used unchanged.
 

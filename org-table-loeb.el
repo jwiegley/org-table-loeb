@@ -32,20 +32,22 @@
 ;;
 ;; This engine evaluates a whole-table recalculation differently:
 ;;
-;; 1. The table and its formulas are turned into a matrix in which
-;;    each field with a formula is a closure from the final matrix
-;;    to the value of the field.
-;; 2. The dependency graph of these fields is built by running the
+;; 1. The table and its formulas are turned into a plan: the list of
+;;    formulas to apply to fields, in the order in which the classic
+;;    engine applies them.  Each entry is a node of the computation.
+;; 2. The dependency graph of the nodes is built by running the
 ;;    reference substitution of every formula once, recording the
 ;;    fields it reads.
 ;; 3. Tarjan's algorithm splits the graph into strongly connected
-;;    components.  A component with several fields, or a field
-;;    reading itself, is a circular reference.
-;; 4. The loeb combinator ties the matrix to itself: each closure
-;;    becomes a thunk that receives the matrix of thunks.  Forcing
-;;    a thunk forces the thunks of the fields it reads, so that
-;;    a field outside a cycle is computed once, from the final values
-;;    of the fields it reads, whatever the order of the formulas.
+;;    components.  A component with several nodes, or a node reading
+;;    its own field, is a circular reference.
+;; 4. Each node becomes a closure from the final vector of results to
+;;    the value of its field.  The loeb combinator ties that vector to
+;;    itself: each closure becomes a thunk which receives the vector
+;;    of thunks.  Forcing a thunk forces the thunks of the fields it
+;;    reads, so that a field outside a cycle is computed once, from
+;;    the final values of the fields it reads, whatever the order of
+;;    the formulas.
 ;; 5. Fields in a cycle cannot have such a value.  They are computed
 ;;    like the classic engine computes them: one sweep, in the order
 ;;    of the classic engine, where a field reads the previous value
