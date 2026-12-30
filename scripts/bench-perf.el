@@ -536,6 +536,11 @@ Classic is the measurement which reaches the final table."
     (format "%.4f (%.4f-%.4f)" (bench-perf--median all)
             (apply #'min all) (apply #'max all))))
 
+(defun bench-perf--pooled-value (rs key field)
+  "Return the median over the results RS of FIELD of measurement KEY."
+  (bench-perf--median
+   (mapcar (lambda (r) (alist-get field (alist-get key r))) rs)))
+
 (defun bench-perf--same-counts (rs)
   "Return non-nil when the allocation counters agree in the results RS."
   (cl-every
@@ -643,43 +648,44 @@ Classic is the measurement which reaches the final table."
                              (t "yes"))))))
     (princ "\n### Cons cells and garbage collection\n\n")
     (princ "Classic is the measurement which reaches the final table.  The\n")
-    (princ "ratio is loeb divided by classic: below 1 loeb allocates less.\n\n")
+    (princ "ratio is loeb divided by classic: below 1 loeb allocates less.\n")
+    (princ "Collections and their seconds are medians over the result files.\n\n")
     (princ "| Case | Classic conses | Loeb conses | Loeb / classic | Classic GCs | Loeb GCs | Classic GC s | Loeb GC s |\n")
     (princ "|------|---------------:|------------:|---------------:|------------:|---------:|-------------:|----------:|\n")
     (dolist (rs pool)
-      (let* ((r (car rs))
-             (final (alist-get (bench-perf--final r) r))
-             (loeb (alist-get 'loeb_once r)))
+      (let ((r (car rs)))
         (princ (format "| `%s` | %d | %d | %.3g | %s | %s | %.4f | %.4f |\n"
                        (alist-get 'id r)
-                       (alist-get 'conses final) (alist-get 'conses loeb)
+                       (bench-perf--pooled-value
+                        rs (bench-perf--final r) 'conses)
+                       (bench-perf--pooled-value rs 'loeb_once 'conses)
                        (bench-perf--count-ratio r 'conses)
-                       (alist-get 'gcs final) (alist-get 'gcs loeb)
-                       (bench-perf--median
-                        (mapcar (lambda (x)
-                                  (alist-get 'gc_seconds
-                                             (alist-get (bench-perf--final x) x)))
-                                rs))
-                       (bench-perf--median
-                        (mapcar (lambda (x)
-                                  (alist-get 'gc_seconds
-                                             (alist-get 'loeb_once x)))
-                                rs))))))
+                       (bench-perf--pooled-value
+                        rs (bench-perf--final r) 'gcs)
+                       (bench-perf--pooled-value rs 'loeb_once 'gcs)
+                       (bench-perf--pooled-value
+                        rs (bench-perf--final r) 'gc_seconds)
+                       (bench-perf--pooled-value rs 'loeb_once 'gc_seconds)))))
     (princ "\n### All allocation counters\n\n")
-    (princ "Elements of `memory-use-counts`, allocated during one run.\n")
-    (princ "C1 is one classic pass, CI is classic `org-table-iterate`, L is loeb.\n\n")
-    (princ "| Case | | Conses | Floats | Vector cells | Symbols | String chars | Intervals | Strings |\n")
-    (princ "|------|--|-------:|-------:|-------------:|--------:|-------------:|----------:|--------:|\n")
+    (princ "Elements of `memory-use-counts` allocated during one run, with\n")
+    (princ "the garbage collections and their seconds; medians over the\n")
+    (princ "result files.  C1 is one classic pass, CI is classic\n")
+    (princ "`org-table-iterate`, L is loeb.\n\n")
+    (princ "| Case | | Conses | Floats | Vector cells | Symbols | String chars | Intervals | Strings | GCs | GC s |\n")
+    (princ "|------|--|-------:|-------:|-------------:|--------:|-------------:|----------:|--------:|----:|-----:|\n")
     (dolist (rs pool)
       (pcase-dolist (`(,label . ,key) '(("C1" . classic_once)
                                         ("CI" . classic_iterate)
                                         ("L" . loeb_once)))
-        (let ((m (alist-get key (car rs))))
-          (when m
-            (princ (format "| `%s` | %s | %s |\n" (alist-get 'id (car rs)) label
-                           (mapconcat
-                            (lambda (c) (format "%d" (alist-get c m)))
-                            bench-perf--counters " | ")))))))))
+        (when (alist-get key (car rs))
+          (princ (format "| `%s` | %s | %s | %s | %.4f |\n"
+                         (alist-get 'id (car rs)) label
+                         (mapconcat
+                          (lambda (c)
+                            (format "%d" (bench-perf--pooled-value rs key c)))
+                          bench-perf--counters " | ")
+                         (bench-perf--pooled-value rs key 'gcs)
+                         (bench-perf--pooled-value rs key 'gc_seconds))))))))
 
 (defun bench-perf-confirm (confirm &rest files)
   "Compare the results in the file CONFIRM with those pooled from FILES.
