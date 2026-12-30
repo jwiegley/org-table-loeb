@@ -7,9 +7,11 @@
 # are copied to a temporary directory and byte-compiled there.  With
 # REGEXP only the cases whose identifier matches are run.  A case which
 # runs longer than BENCH_TIMEOUT seconds (default 1800) is killed and
-# recorded as such.  With BENCH_MAX_LOAD set, each case waits until the
-# one-minute load average is below it, at most BENCH_LOAD_WAIT seconds
-# (default 900); the load is recorded with every case.
+# recorded as such.  The one-minute load average before and after a case
+# is recorded with it.  With BENCH_MAX_LOAD set, a case starts only when
+# the load is below it, and is measured again when the load was not
+# below it both before and after; after BENCH_LOAD_RETRIES attempts
+# (default 20) the case is recorded as not measured.
 set -euo pipefail
 
 ORG="${1:-}"
@@ -44,30 +46,58 @@ load1() {
   uptime | sed -e 's/.*load averages*: *//' -e 's/[, ].*//'
 }
 
+below_max() {
+  awk -v l="$1" -v m="$BENCH_MAX_LOAD" 'BEGIN { exit !(l < m) }'
+}
+
 wait_for_quiet() {
   [ -n "${BENCH_MAX_LOAD:-}" ] || return 0
-  local waited=0
-  while [ "$waited" -lt "${BENCH_LOAD_WAIT:-900}" ] &&
-        ! awk -v l="$(load1)" -v m="$BENCH_MAX_LOAD" 'BEGIN { exit !(l < m) }'; do
+  until below_max "$(load1)"; do
     sleep 10
-    waited=$((waited + 10))
   done
+}
+
+# Whether the loads recorded in the result line $1 are below the limit.
+quiet_result() {
+  [ -n "${BENCH_MAX_LOAD:-}" ] || return 0
+  local before after
+  before="$(printf '%s' "$1" | sed -n 's/.*"load_before":\([0-9.e+-]*\).*/\1/p')"
+  after="$(printf '%s' "$1" | sed -n 's/.*"load_after":\([0-9.e+-]*\).*/\1/p')"
+  [ -n "$before" ] && [ -n "$after" ] &&
+    below_max "$before" && below_max "$after"
+}
+
+measure() {
+  "$TIMEOUT" -s KILL "$LIMIT" \
+    emacs -Q --batch -L "$TMP/lisp" -l "$SCRIPT_DIR/bench-perf.el" \
+    --eval "(bench-perf-case \"$1\")" 2>"$TMP/err"
 }
 
 : >"$OUT"
 status=0
 for id in $(run -f bench-perf-list 2>/dev/null | grep -E -- "$ONLY"); do
-  wait_for_quiet
-  echo "$id (load $(load1))" >&2
-  if line="$("$TIMEOUT" -s KILL "$LIMIT" \
-       emacs -Q --batch -L "$TMP/lisp" -l "$SCRIPT_DIR/bench-perf.el" \
-       --eval "(bench-perf-case \"$id\")" 2>"$TMP/err")"; then
-    echo "$line" >>"$OUT"
-  else
-    status=1
-    echo "  failed or killed" >&2
-    tail -3 "$TMP/err" >&2 || true
-    echo "{\"id\":\"$id\",\"timeout\":true}" >>"$OUT"
-  fi
+  tries=0
+  while :; do
+    tries=$((tries + 1))
+    wait_for_quiet
+    echo "$id (load $(load1), attempt $tries)" >&2
+    if ! line="$(measure "$id")"; then
+      status=1
+      echo "  failed or killed" >&2
+      tail -3 "$TMP/err" >&2 || true
+      echo "{\"id\":\"$id\",\"timeout\":true}" >>"$OUT"
+      break
+    fi
+    if quiet_result "$line"; then
+      echo "$line" >>"$OUT"
+      break
+    fi
+    echo "  load not below $BENCH_MAX_LOAD during the case" >&2
+    if [ "$tries" -ge "${BENCH_LOAD_RETRIES:-20}" ]; then
+      status=1
+      echo "{\"id\":\"$id\",\"timeout\":true,\"loaded\":true}" >>"$OUT"
+      break
+    fi
+  done
 done
 exit $status
