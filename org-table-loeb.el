@@ -186,55 +186,6 @@ remembers the value."
                         fs)))
     go))
 
-(defun org-table-loeb--matrix* (fs)
-  "Apply loeb to a 2D matrix FS of closures, returning thunked matrix.
-Each closure in FS should accept a single argument: the final matrix.
-Returns a matrix where each cell is a thunk that, when forced, computes
-the cell's value.
-
-FS is a list of rows, where each row is either:
-- The symbol `hline' (for horizontal separator lines)
-- A list of closures, each of type (final-matrix -> value)"
-  (org-table-loeb--loeb
-   fs
-   (lambda (fn rows)
-     (mapcar (lambda (row)
-               (if (eq row 'hline) 'hline (mapcar fn row)))
-             rows))))
-
-(defun org-table-loeb--matrix (fs)
-  "Apply loeb to matrix FS and force all thunks.
-Returns a matrix of computed values."
-  (mapcar (lambda (row)
-            (if (eq row 'hline)
-                'hline
-              (mapcar #'thunk-force row)))
-          (org-table-loeb--matrix* fs)))
-
-(defun org-table-loeb--get (row col matrix row-map)
-  "Get value at ROW, COL from loeb'd MATRIX, forcing the thunk.
-ROW and COL are 1-based logical indices (like Org table references).
-ROW-MAP maps logical row numbers to matrix indices (0-based)."
-  (let ((matrix-idx (gethash row row-map)))
-    (if (null matrix-idx)
-        (error "Cannot reference row %d (may be hline or out of bounds)" row)
-      (let ((matrix-row (nth matrix-idx matrix)))
-        (thunk-force (nth (1- col) matrix-row))))))
-
-(defun org-table-loeb--vmap (fn lines)
-  "Map FN over the closures in the vector of rows LINES.
-A row is a vector of fields or the symbol `hline'.  A field which is
-not a function is a constant and is left alone."
-  (cl-map 'vector
-          (lambda (row)
-            (if (vectorp row)
-                (cl-map 'vector
-                        (lambda (field)
-                          (if (functionp field) (funcall fn field) field))
-                        row)
-              row))
-          lines))
-
 ;;; Strongly connected components
 
 (defun org-table-loeb--tarjan-scc (graph nodes)
@@ -305,17 +256,6 @@ dependencies does not exhaust `max-lisp-eval-depth'."
                                     (gethash v lowlinks))
                                lowlinks))))))))))
     (nreverse sccs)))
-
-(defun org-table-loeb--detect-cycles (deps)
-  "Detect cycles in dependency graph DEPS.
-DEPS is an alist of (NODE . NEIGHBORS).  Return the strongly
-connected components which are cycles: those with more than one
-node, and single nodes depending on themselves."
-  (cl-remove-if
-   (lambda (scc)
-     (and (null (cdr scc))
-          (not (member (car scc) (cdr (assoc (car scc) deps))))))
-   (org-table-loeb--tarjan-scc deps (mapcar #'car deps))))
 
 ;;; Table representation
 

@@ -28,89 +28,189 @@
 (require 'org-table-loeb)
 (require 'org-test)
 (require 'org)
+(require 'cl-lib)
+(require 'thunk)
 
 ;;; Loeb Core Tests
 
-(ert-deftest test-org-table-loeb/matrix-simple ()
-  "Test loeb-matrix with simple constant closures."
-  (let* ((matrix (list (list (lambda (_) "a") (lambda (_) "b"))
-                       (list (lambda (_) "c") (lambda (_) "d"))))
-         (result (org-table-loeb--matrix matrix)))
-    (should (equal result '(("a" "b") ("c" "d"))))))
+(defun test-org-table-loeb--loeb-vector (closures)
+  "Apply loeb to the list CLOSURES and return the list of forced values.
+Each closure receives the vector of thunks."
+  (mapcar #'thunk-force
+          (org-table-loeb--loeb
+           (vconcat closures)
+           (lambda (fn fs) (cl-map 'vector fn fs)))))
 
-(ert-deftest test-org-table-loeb/matrix-with-hline ()
-  "Test loeb-matrix handles hlines correctly."
-  (let* ((matrix (list (list (lambda (_) "a"))
-                       'hline
-                       (list (lambda (_) "b"))))
-         (result (org-table-loeb--matrix matrix)))
-    (should (equal result '(("a") hline ("b"))))))
+(ert-deftest test-org-table-loeb/loeb-constants ()
+  "Loeb over closures which ignore their argument."
+  (should (equal (test-org-table-loeb--loeb-vector
+                  (list (lambda (_) "a") (lambda (_) "b")))
+                 '("a" "b"))))
 
-(ert-deftest test-org-table-loeb/matrix-with-refs ()
-  "Test loeb-matrix with inter-cell references."
-  (let* ((row-map (let ((h (make-hash-table :test 'eql)))
-                    (puthash 1 0 h) h))
-         (matrix (list
-                  (list (lambda (_) "10")
-                        (lambda (m) (number-to-string
-                                     (+ 5 (string-to-number
-                                           (org-table-loeb--get 1 1 m row-map))))))))
-         (result (org-table-loeb--matrix matrix)))
-    (should (equal (nth 0 (nth 0 result)) "10"))
-    (should (equal (nth 1 (nth 0 result)) "15"))))
+(ert-deftest test-org-table-loeb/loeb-references ()
+  "A closure reads other elements of the final structure, in any order."
+  (should (equal (test-org-table-loeb--loeb-vector
+                  (list (lambda (v) (+ 5 (thunk-force (aref v 1))))
+                        (lambda (_) 10)
+                        (lambda (v) (* 2 (thunk-force (aref v 0))))))
+                 '(15 10 30))))
 
-(ert-deftest test-org-table-loeb/matrix-diamond-deps ()
-  "Test loeb-matrix with diamond-shaped dependencies.
-    A
-   / \\
-  B   C
-   \\ /
-    D
-D depends on B and C, which both depend on A."
-  (let* ((row-map (let ((h (make-hash-table :test 'eql)))
-                    (puthash 1 0 h)
-                    (puthash 2 1 h)
-                    h))
-         (matrix (list
-                  ;; Row 1: A=10, B=A+1, C=A+2
-                  (list (lambda (_) "10")
-                        (lambda (m) (number-to-string
-                                     (1+ (string-to-number
-                                          (org-table-loeb--get 1 1 m row-map)))))
-                        (lambda (m) (number-to-string
-                                     (+ 2 (string-to-number
-                                           (org-table-loeb--get 1 1 m row-map))))))
-                  ;; Row 2: D=B+C
-                  (list (lambda (m) (number-to-string
-                                     (+ (string-to-number
-                                         (org-table-loeb--get 1 2 m row-map))
-                                        (string-to-number
-                                         (org-table-loeb--get 1 3 m row-map))))))))
-         (result (org-table-loeb--matrix matrix)))
-    (should (equal (nth 0 (nth 0 result)) "10"))  ; A
-    (should (equal (nth 1 (nth 0 result)) "11"))  ; B
-    (should (equal (nth 2 (nth 0 result)) "12"))  ; C
-    (should (equal (nth 0 (nth 1 result)) "23")))) ; D = B + C
+(ert-deftest test-org-table-loeb/loeb-diamond-memoized ()
+  "With diamond-shaped dependencies each closure runs once.
+D reads B and C, which both read A."
+  (let* ((calls 0)
+         (values
+          (test-org-table-loeb--loeb-vector
+           (list (lambda (_) (cl-incf calls) 10)
+                 (lambda (v) (1+ (thunk-force (aref v 0))))
+                 (lambda (v) (+ 2 (thunk-force (aref v 0))))
+                 (lambda (v) (+ (thunk-force (aref v 1))
+                                (thunk-force (aref v 2))))))))
+    (should (equal values '(10 11 12 23)))
+    (should (= calls 1))))
 
-;;; Cycle Detection Tests
+(ert-deftest test-org-table-loeb/loeb-other-shapes ()
+  "Loeb works over any structure that FMAP can map."
+  (let ((result (org-table-loeb--loeb
+                 (list (cons 'a (lambda (_) 1))
+                       (cons 'b (lambda (al)
+                                  (1+ (thunk-force (cdr (assq 'a al)))))))
+                 (lambda (fn alist)
+                   (mapcar (lambda (pair) (cons (car pair)
+                                                (funcall fn (cdr pair))))
+                           alist)))))
+    (should (= (thunk-force (cdr (assq 'b result))) 2))))
 
-(ert-deftest test-org-table-loeb/detect-cycles-none ()
-  "Test cycle detection with no cycles."
-  (let ((deps '(((1 . 1) . nil)
-                ((1 . 2) . ((1 . 1)))
-                ((2 . 1) . ((1 . 1) (1 . 2))))))
-    (should (null (org-table-loeb--detect-cycles deps)))))
+;;; Strongly Connected Components Tests
 
-(ert-deftest test-org-table-loeb/detect-cycles-self ()
-  "Test detection of self-referencing cycle."
-  (let ((deps '(((1 . 1) . ((1 . 1))))))  ; A depends on A
-    (should (org-table-loeb--detect-cycles deps))))
+(ert-deftest test-org-table-loeb/tarjan-order ()
+  "Components come after the components they depend on."
+  (let ((sccs (org-table-loeb--tarjan-scc
+               '((c . (b)) (b . (a)) (a . nil)) '(c b a))))
+    (should (equal sccs '((a) (b) (c))))))
 
-(ert-deftest test-org-table-loeb/detect-cycles-mutual ()
-  "Test detection of mutual cycle (A->B->A)."
-  (let ((deps '(((1 . 1) . ((1 . 2)))     ; A depends on B
-                ((1 . 2) . ((1 . 1))))))  ; B depends on A
-    (should (org-table-loeb--detect-cycles deps))))
+(ert-deftest test-org-table-loeb/tarjan-cycles ()
+  "Mutual dependencies form one component."
+  (let ((sccs (org-table-loeb--tarjan-scc
+               '((a . (b)) (b . (a)) (c . (a)) (d . (d))) '(a b c d))))
+    (should (= (length sccs) 3))
+    (should (equal (sort (copy-sequence (car sccs)) #'string<) '(a b)))
+    (should (equal (nth 1 sccs) '(c)))
+    (should (equal (nth 2 sccs) '(d)))))
+
+(ert-deftest test-org-table-loeb/tarjan-graph-forms ()
+  "The graph may be an alist, a hash table or a function."
+  (let ((table (make-hash-table :test 'equal)))
+    (puthash 1 '(2) table)
+    (puthash 2 '(1) table)
+    (should (= 1 (length (org-table-loeb--tarjan-scc table '(1 2)))))
+    (should (= 2 (length (org-table-loeb--tarjan-scc
+                          (lambda (n) (and (= n 1) '(2))) '(1 2)))))))
+
+(ert-deftest test-org-table-loeb/tarjan-deep-chain ()
+  "A long dependency chain does not exhaust Lisp nesting."
+  (let* ((n 20000)
+         (sccs (org-table-loeb--tarjan-scc
+                (lambda (i) (and (< i n) (list (1+ i))))
+                (number-sequence 1 n))))
+    (should (= (length sccs) n))
+    (should (equal (car sccs) (list n)))))
+
+(ert-deftest test-org-table-loeb/deep-forward-chain ()
+  "A long chain of forward references is resolved in one pass."
+  (let* ((n 600)
+         (table (append (make-list (1- n) '("")) '(("1"))))
+         (formulas (cl-loop for i from 1 below n
+                            collect (cons (format "@%d$1" i)
+                                          (format "@%d$1+1" (1+ i)))))
+         (result (org-table-loeb-recalculate table formulas)))
+    (should (equal (car result) (list (number-to-string n))))))
+
+;;; Cycle Reporting Tests
+
+(defun test-org-table-loeb--cycles (text)
+  "Return the circular references of the table in TEXT."
+  (org-test-with-temp-text text
+                           (org-table-loeb-cycles)))
+
+(ert-deftest test-org-table-loeb/cycles-none ()
+  (should-not (test-org-table-loeb--cycles
+               "| 1 |   |   |\n#+TBLFM: $2=$3+1::$3=$1+1"))
+  (should-not (test-org-table-loeb--cycles "| 1 |   |\n")))
+
+(ert-deftest test-org-table-loeb/cycles-self ()
+  (should (equal (test-org-table-loeb--cycles "| 1 |\n| 2 |\n#+TBLFM: $1=$1+1")
+                 '(("@1$1") ("@2$1")))))
+
+(ert-deftest test-org-table-loeb/cycles-mutual ()
+  (should (equal (test-org-table-loeb--cycles
+                  "| 1 | 2 | 3 |\n#+TBLFM: $1=$2+1::$2=$1+1::$3=$1")
+                 '(("@1$1" "@1$2")))))
+
+(ert-deftest test-org-table-loeb/cycles-error-when-disallowed ()
+  "With `org-table-loeb-allow-cycles' nil a cycle is an error naming it."
+  (let ((org-table-loeb-allow-cycles nil))
+    (let ((err (should-error
+                (org-table-loeb-recalculate
+                 '(("1" "2")) '(("@1$1" . "@1$2") ("@1$2" . "@1$1")))
+                :type 'user-error)))
+      (should (string-match-p "@1\\$1 -> @1\\$2 -> @1\\$1" (cadr err))))
+    (should-error (org-table-loeb-recalculate '(("1")) '(("$1" . "$1+1")))
+                  :type 'user-error)
+    ;; No cycle, no error.
+    (should (equal (org-table-loeb-recalculate
+                    '(("1" "" "")) '(("$2" . "$3+1") ("$3" . "$1+1")))
+                   '(("1" "3" "2"))))))
+
+(ert-deftest test-org-table-loeb/show-cycles ()
+  "`org-table-loeb-show-cycles' reports the cycles."
+  (let (shown)
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+      (org-test-with-temp-text "| 1 | 2 |\n#+TBLFM: $1=$2+1::$2=$1+1"
+                               (org-table-loeb-show-cycles))
+      (should (string-match-p "@1\\$1 -> @1\\$2 -> @1\\$1" shown))
+      (org-test-with-temp-text "| 1 | 2 |\n#+TBLFM: $2=$1+1"
+                               (org-table-loeb-show-cycles))
+      (should (string-match-p "No circular reference" shown)))))
+
+;;; Engine Selection Tests
+
+(ert-deftest test-org-table-loeb/mode-command ()
+  "`org-table-loeb-mode' selects the engine."
+  (let ((org-table-formula-engine 'classic)
+        (inhibit-message t))
+    (org-table-loeb-mode)
+    (should (eq org-table-formula-engine 'loeb))
+    (org-table-loeb-mode)
+    (should (eq org-table-formula-engine 'classic))
+    (org-table-loeb-mode 1)
+    (should (eq org-table-formula-engine 'loeb))
+    (org-table-loeb-mode -1)
+    (should (eq org-table-formula-engine 'classic))))
+
+(ert-deftest test-org-table-loeb/install-uninstall ()
+  "The advice can be installed and removed."
+  (unwind-protect
+      (progn
+        (org-table-loeb-uninstall)
+        (should-not (advice-member-p #'org-table-loeb--recalculate-advice
+                                     'org-table-recalculate))
+        (org-table-loeb-install)
+        (should (advice-member-p #'org-table-loeb--recalculate-advice
+                                 'org-table-recalculate)))
+    (org-table-loeb-install)))
+
+(ert-deftest test-org-table-loeb/custom-variables ()
+  "Every option declares a package version and a safety predicate."
+  (dolist (option '(org-table-formula-engine
+                    org-table-loeb-allow-cycles
+                    org-table-loeb-resolve-forward-references))
+    (should (get option 'custom-package-version))
+    (should (get option 'safe-local-variable)))
+  (should (funcall (get 'org-table-formula-engine 'safe-local-variable) 'loeb))
+  (should-not (funcall (get 'org-table-formula-engine 'safe-local-variable)
+                       'other)))
 
 ;;; Formula Parsing Tests
 
