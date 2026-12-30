@@ -572,6 +572,20 @@ beginning of `org-table-eval-formula'."
       (mapcar #'org-table-time-string-to-seconds value)
     (org-table-time-string-to-seconds value)))
 
+(defun org-table-loeb--row-field (get line n duration numbers)
+  "Return field N of line LINE, prepared for a formula in that line.
+GET returns the text of a field.  With DURATION, the field is
+converted to seconds; with NUMBERS, to a number.  This is the field
+as the classic engine finds it in the list of fields it splits the
+current line into."
+  (let ((x (funcall get line n)))
+    (when x
+      (when duration
+        (setq x (org-table-time-string-to-seconds x)))
+      (when (and numbers (string-match-p "\\S-" x))
+        (setq x (number-to-string (string-to-number x)))))
+    x))
+
 (defun org-table-loeb--substitute (spec tbl line column get len)
   "Substitute the references of formula SPEC with field values.
 The formula is evaluated for the field in line LINE and column
@@ -595,107 +609,102 @@ fields read through GET instead of from the buffer."
          (duration (org-table-loeb--spec-duration spec))
          (nfields (funcall len line))
          (count 0)
-         (step
-          (lambda ()
-            (when (> (cl-incf count) org-table-loeb--max-substitutions)
+         form0)
+    (cl-macrolet
+        ((step ()
+           '(when (> (cl-incf count) org-table-loeb--max-substitutions)
               (user-error "Spreadsheet error: endless reference in \"%s\""
                           formula))))
-         ;; A field of the current line, as the classic engine finds
-         ;; it in the list of fields it splits the line into.
-         (field
-          (lambda (n)
-            (let ((x (funcall get line n)))
-              (when x
-                (when duration
-                  (setq x (org-table-time-string-to-seconds x)))
-                (when (and numbers (string-match-p "\\S-" x))
-                  (setq x (number-to-string (string-to-number x)))))
-              x)))
-         form0)
-    ;; Insert row and column number of formula result field.
-    (while (string-match "[@$]#" form)
-      (setq form
-            (replace-match
-             (format "%d"
-                     (if (eq (aref form (match-beginning 0)) ?@)
-                         (aref (org-table-loeb--table-dline-numbers tbl) line)
-                       column))
-             t t form)))
-    ;; Check for old vertical references.
-    (org-table--error-on-old-row-references form)
-    ;; Insert remote references.
-    (when (string-match-p "remote(" form)
-      (setq form (org-table-loeb--remote-indirection
-                  form tbl line column get len))
+      ;; Insert row and column number of formula result field.
+      (while (string-match "[@$]#" form)
+        (setq form
+              (replace-match
+               (format "%d"
+                       (if (eq (aref form (match-beginning 0)) ?@)
+                           (aref (org-table-loeb--table-dline-numbers tbl) line)
+                         column))
+               t t form)))
+      ;; Check for old vertical references.
+      (org-table--error-on-old-row-references form)
+      ;; Insert remote references.
+      (when (string-match-p "remote(" form)
+        (setq form (org-table-loeb--remote-indirection
+                    form tbl line column get len))
+        (while (string-match
+                "\\<remote([ \t]*\\([^,)]+\\)[ \t]*,[ \t]*\\([^\n)]+\\))" form)
+          (step)
+          (setq form
+                (replace-match
+                 (save-match-data
+                   (org-table-make-reference
+                    (let ((rmtrng (org-table-loeb--remote
+                                   tbl (match-string 1 form)
+                                   (match-string 2 form))))
+                      (if duration
+                          (org-table-loeb--duration-value rmtrng)
+                        rmtrng))
+                    keep-empty numbers lispp))
+                 t t form))))
+      ;; Insert complex ranges.
+      (while (and (string-match org-table-range-regexp form)
+                  (> (length (match-string 0 form)) 1))
+        (step)
+        (let* ((formrg (save-match-data
+                         (org-table-loeb--range
+                          (match-string 0 form) tbl line column get len)))
+               (formrpl (save-match-data
+                          (org-table-make-reference
+                           (if duration
+                               (org-table-loeb--duration-value formrg)
+                             formrg)
+                           keep-empty numbers lispp))))
+          (if (not (save-match-data
+                     (string-match (regexp-quote form) formrpl)))
+              (setq form (replace-match formrpl t t form))
+            (user-error "Spreadsheet error: invalid reference \"%s\"" form))))
+      ;; Insert simple ranges, i.e. included in the current row.
       (while (string-match
-              "\\<remote([ \t]*\\([^,)]+\\)[ \t]*,[ \t]*\\([^\n)]+\\))" form)
-        (funcall step)
+              "\\$\\(\\([-+]\\)?[0-9]+\\)\\.\\.\\$\\(\\([-+]\\)?[0-9]+\\)"
+              form)
+        (step)
         (setq form
               (replace-match
                (save-match-data
                  (org-table-make-reference
-                  (let ((rmtrng (org-table-loeb--remote
-                                 tbl (match-string 1 form)
-                                 (match-string 2 form))))
-                    (if duration
-                        (org-table-loeb--duration-value rmtrng)
-                      rmtrng))
+                  (let (fields)
+                    (dolist (n (cl-subseq
+                                (number-sequence 1 nfields)
+                                (+ (if (match-end 2) column 0)
+                                   (string-to-number (match-string 1 form))
+                                   -1)
+                                (+ (if (match-end 4) column 0)
+                                   (string-to-number (match-string 3 form)))))
+                      (push (org-table-loeb--row-field
+                             get line n duration numbers)
+                            fields))
+                    (nreverse fields))
                   keep-empty numbers lispp))
-               t t form))))
-    ;; Insert complex ranges.
-    (while (and (string-match org-table-range-regexp form)
-                (> (length (match-string 0 form)) 1))
-      (funcall step)
-      (let* ((formrg (save-match-data
-                       (org-table-loeb--range
-                        (match-string 0 form) tbl line column get len)))
-             (formrpl (save-match-data
-                        (org-table-make-reference
-                         (if duration
-                             (org-table-loeb--duration-value formrg)
-                           formrg)
-                         keep-empty numbers lispp))))
-        (if (not (save-match-data
-                   (string-match (regexp-quote form) formrpl)))
-            (setq form (replace-match formrpl t t form))
-          (user-error "Spreadsheet error: invalid reference \"%s\"" form))))
-    ;; Insert simple ranges, i.e. included in the current row.
-    (while (string-match
-            "\\$\\(\\([-+]\\)?[0-9]+\\)\\.\\.\\$\\(\\([-+]\\)?[0-9]+\\)"
-            form)
-      (funcall step)
-      (setq form
-            (replace-match
-             (save-match-data
-               (org-table-make-reference
-                (mapcar field
-                        (cl-subseq
-                         (number-sequence 1 nfields)
-                         (+ (if (match-end 2) column 0)
-                            (string-to-number (match-string 1 form))
-                            -1)
-                         (+ (if (match-end 4) column 0)
-                            (string-to-number (match-string 3 form)))))
-                keep-empty numbers lispp))
-             t t form)))
-    (setq form0 form)
-    ;; Insert the references to fields in same row.
-    (while (string-match "\\$\\(\\([-+]\\)?[0-9]+\\)" form)
-      (funcall step)
-      (let* ((n (+ (string-to-number (match-string 1 form))
-                   (if (match-end 2) column 0)))
-             (x (save-match-data
-                  (funcall field (if (= n 0) column (max n 1)))))
-             (formrpl (save-match-data
-                        (org-table-make-reference
-                         x keep-empty numbers lispp))))
-        (when (or (not x)
-                  (save-match-data
-                    (string-match (regexp-quote formula) formrpl)))
-          (user-error "Invalid field specifier \"%s\""
-                      (match-string 0 form)))
-        (setq form (replace-match formrpl t t form))))
-    (cons form form0)))
+               t t form)))
+      (setq form0 form)
+      ;; Insert the references to fields in same row.
+      (while (string-match "\\$\\(\\([-+]\\)?[0-9]+\\)" form)
+        (step)
+        (let* ((n (+ (string-to-number (match-string 1 form))
+                     (if (match-end 2) column 0)))
+               (x (save-match-data
+                    (org-table-loeb--row-field
+                     get line (if (= n 0) column (max n 1))
+                     duration numbers)))
+               (formrpl (save-match-data
+                          (org-table-make-reference
+                           x keep-empty numbers lispp))))
+          (when (or (not x)
+                    (save-match-data
+                      (string-match (regexp-quote formula) formrpl)))
+            (user-error "Invalid field specifier \"%s\""
+                        (match-string 0 form)))
+          (setq form (replace-match formrpl t t form))))
+      (cons form form0))))
 
 (defun org-table-loeb--evaluate (spec form form0 tbl line column order)
   "Evaluate FORM, the formula SPEC with its references substituted.
@@ -729,16 +738,17 @@ This follows the evaluation steps of `org-table-eval-formula'."
       (setq form
             (replace-regexp-in-string org-ts-regexp-inactive "<\\1>" form))
       ;; Internationalize local timestamps by setting locale to "C".
-      (setq form
-            (replace-regexp-in-string
-             org-ts-regexp
-             (lambda (ts)
-               (let ((system-time-locale "C"))
-                 (format-time-string
-                  (org-time-stamp-format
-                   (string-match-p "[0-9]\\{1,2\\}:[0-9]\\{2\\}" ts))
-                  (save-match-data (org-time-string-to-time ts)))))
-             form t t))
+      (when (string-match-p org-ts-regexp form)
+        (setq form
+              (replace-regexp-in-string
+               org-ts-regexp
+               (lambda (ts)
+                 (let ((system-time-locale "C"))
+                   (format-time-string
+                    (org-time-stamp-format
+                     (string-match-p "[0-9]\\{1,2\\}:[0-9]\\{2\\}" ts))
+                    (save-match-data (org-time-string-to-time ts)))))
+               form t t)))
       (setq ev (if (and duration
                         (string-match "^[0-9]+:[0-9]+\\(?::[0-9]+\\)?$" form))
                    form
@@ -1148,39 +1158,43 @@ result has no :results and no :error."
       (cl-incf index))
     ;; Find what each node reads by substituting its references
     ;; against the current text of the table.
-    (dotimes (x count)
-      (let* ((cell (aref node-cell x))
-             (line (/ cell width))
-             (column (1+ (% cell width)))
-             (found nil)
-             (len (lambda (l) (funcall length-at l x)))
-             (get (lambda (l c)
-                    (let ((value (and (<= c (funcall len l))
-                                      (org-table-loeb--old tbl l c))))
-                      (when value
-                        (let ((other (+ (* l width) (1- c))))
-                          (when (and (aref last other)
-                                     (not (eq (aref seen other) x)))
-                            (aset seen other x)
-                            (push other found))))
-                      value)))
-             (substituted
-              (condition-case nil
-                  (org-table-loeb--substitute
-                   (aref node-spec x) tbl line column get len)
-                (error nil)))
-             (deps nil))
-        (dolist (other found)
-          (when (= other cell) (aset node-self x t))
-          (let ((node (funcall resolve other x)))
-            (when node
-              (push node deps)
-              (when (> node x) (setq forward t)))))
-        (aset node-deps x deps)
-        ;; A formula which reads no other node does not need to be
-        ;; substituted again.
-        (when (and substituted (null deps))
-          (aset node-cache x substituted))))
+    ;; The closures are created once and told which node is being
+    ;; analyzed, because creating closures is what costs most here.
+    (let* ((x 0)
+           (found nil)
+           (len (lambda (l) (funcall length-at l x)))
+           (get (lambda (l c)
+                  (let ((value (and (<= c (funcall length-at l x))
+                                    (org-table-loeb--old tbl l c))))
+                    (when value
+                      (let ((other (+ (* l width) (1- c))))
+                        (when (and (aref last other)
+                                   (not (eq (aref seen other) x)))
+                          (aset seen other x)
+                          (push other found))))
+                    value))))
+      (while (< x count)
+        (setq found nil)
+        (let* ((cell (aref node-cell x))
+               (substituted
+                (condition-case nil
+                    (org-table-loeb--substitute
+                     (aref node-spec x) tbl
+                     (/ cell width) (1+ (% cell width)) get len)
+                  (error nil)))
+               (deps nil))
+          (dolist (other found)
+            (when (= other cell) (aset node-self x t))
+            (let ((node (funcall resolve other x)))
+              (when node
+                (push node deps)
+                (when (> node x) (setq forward t)))))
+          (aset node-deps x deps)
+          ;; A formula which reads no other node does not need to be
+          ;; substituted again.
+          (when (and substituted (null deps))
+            (aset node-cache x substituted)))
+        (cl-incf x)))
     ;; Find the circular references.
     (setq components
           (org-table-loeb--tarjan-scc (lambda (x) (aref node-deps x))
@@ -1212,44 +1226,58 @@ result has no :results and no :error."
                                  " -> "))))
       ;; Build the closures and tie the knot.
       (let* ((fs (make-vector count nil))
+             ;; The node being computed, and the thunks.  Computing
+             ;; a node can force another one, so `compute' restores
+             ;; the current node when it is done.
+             (current nil)
+             (all-thunks nil)
+             (len (lambda (l) (funcall length-at l current)))
+             ;; The value which the current node gets for the field
+             ;; in line L and column C.
+             (get
+              (lambda (l c)
+                (when (and (>= c 1) (<= c (funcall length-at l current)))
+                  (let ((node (funcall resolve
+                                       (+ (* l width) (1- c)) current)))
+                    (cond
+                     ((null node) (aref (aref lines l) (1- c)))
+                     ;; The formula of that field failed: so does
+                     ;; this one.
+                     ((aref node-error node)
+                      (signal (car (aref node-error node))
+                              (cdr (aref node-error node))))
+                     (t (thunk-force (aref all-thunks node))))))))
+             ;; The value of node X.
+             (compute
+              (lambda (x thunks)
+                (let* ((cell (aref node-cell x))
+                       (line (/ cell width))
+                       (column (1+ (% cell width)))
+                       (spec (aref node-spec x))
+                       (outer current))
+                  (setq current x
+                        all-thunks thunks)
+                  (aset node-state x 'running)
+                  (condition-case err
+                      (let* ((form
+                              (or (aref node-cache x)
+                                  (org-table-loeb--substitute
+                                   spec tbl line column get len)))
+                             (value (org-table-loeb--evaluate
+                                     spec (car form) (cdr form)
+                                     tbl line column x)))
+                        (aset node-raw x value)
+                        (aset node-state x 'done)
+                        (setq current outer)
+                        (org-table-loeb--normalize value))
+                    (error
+                     (setq current outer)
+                     (aset node-state x nil)
+                     (aset node-error x err)
+                     (signal (car err) (cdr err)))))))
              failure failed thunks)
         (dotimes (x count)
-          (aset
-           fs x
-           (lambda (thunks)
-             (let* ((cell (aref node-cell x))
-                    (line (/ cell width))
-                    (column (1+ (% cell width)))
-                    (spec (aref node-spec x))
-                    (len (lambda (l) (funcall length-at l x)))
-                    (get
-                     (lambda (l c)
-                       (when (and (>= c 1) (<= c (funcall len l)))
-                         (let ((node (funcall resolve
-                                              (+ (* l width) (1- c)) x)))
-                           (cond
-                            ((null node) (aref (aref lines l) (1- c)))
-                            ;; The formula of that field failed: so
-                            ;; does this one.
-                            ((aref node-error node)
-                             (signal (car (aref node-error node))
-                                     (cdr (aref node-error node))))
-                            (t (thunk-force (aref thunks node)))))))))
-               (aset node-state x 'running)
-               (condition-case err
-                   (let* ((form (or (aref node-cache x)
-                                    (org-table-loeb--substitute
-                                     spec tbl line column get len)))
-                          (value (org-table-loeb--evaluate
-                                  spec (car form) (cdr form)
-                                  tbl line column x)))
-                     (aset node-raw x value)
-                     (aset node-state x 'done)
-                     (org-table-loeb--normalize value))
-                 (error
-                  (aset node-state x nil)
-                  (aset node-error x err)
-                  (signal (car err) (cdr err))))))))
+          (aset fs x (apply-partially compute x)))
         (setq thunks
               (org-table-loeb--loeb
                fs (lambda (fn closures) (cl-map 'vector fn closures))))
@@ -1393,13 +1421,21 @@ $1->    %s\n"
 (defun org-table-loeb--table-at-point (begin)
   "Return the table structure for the table at point.
 BEGIN is the beginning of the table."
-  (let ((tbl (org-table-loeb--table-from-lisp (org-table-to-lisp)))
-        (buffer (current-buffer)))
+  (let* ((tbl (org-table-loeb--table-from-lisp (org-table-to-lisp)))
+         (buffer (current-buffer))
+         (count (length (org-table-loeb--table-lines tbl)))
+         ;; The table is not modified while it is computed, so the
+         ;; beginning of each line can be found once.
+         (starts (make-vector count nil)))
+    (save-excursion
+      (goto-char begin)
+      (dotimes (l count)
+        (aset starts l (point))
+        (forward-line)))
     (setf (org-table-loeb--table-goto tbl)
           (lambda (line column)
             (set-buffer buffer)
-            (goto-char begin)
-            (forward-line line)
+            (goto-char (aref starts line))
             (org-table-goto-column column)))
     tbl))
 
