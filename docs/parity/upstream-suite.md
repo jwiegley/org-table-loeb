@@ -37,7 +37,8 @@ Notes:
 
 ## Fuzz run of record
 
-`scripts/fuzz.sh /path/to/org-mode 1 20000 500` at commit 8386891, 2026-12-29:
+`scripts/fuzz.sh /path/to/org-mode 1 20000 500` on 2026-12-29, with the generator
+including standard (`B2`) references:
 
 ```
 total: 20000 seeds from 1, 0 divergences, 0 hangs, 0 skipped (Lisp nesting exhausted)

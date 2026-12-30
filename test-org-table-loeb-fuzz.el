@@ -226,11 +226,12 @@ NCOLS, NROWS, MARKS and REMOTE describe the table."
       (29 (if marks (fuzz--pick (list (format "$c%d" c) (format "$p%d" c)
                                       (format "$u%d" c) (format "$d%d" c)))
             (format "@%d" r)))
-      (30 (fuzz--pick '("2" "$nosuch" "0.5" "$PROP_x")))
+      (30 (fuzz--pick '("2" "$nosuch" "0.5" "$PROP_x" "B2" "A1" "C&")))
       (31 (format "@%d$%d" (1+ nrows) c))
       (_ (fuzz--pick '("remote(src, @1$1)" "remote(src, @2$2)"
                        "remote(src, @>$>)" "remote(src, @1$3)"
-                       "remote(nosuch, @1$1)" "remote($1, @1$1)"))))))
+                       "remote(nosuch, @1$1)" "remote($1, @1$1)"
+                       "remote(src, B2)" "remote(src, A1)"))))))
 
 (defun fuzz--range-ref (ncols nrows remote)
   "Generate a reference to a range.
@@ -249,7 +250,7 @@ NCOLS, NROWS and REMOTE describe the table."
       (14 "@<$<..@>$>") (15 "@<..@>>") (16 "@-I..@0")
       (17 (format "@%d..@%d$%d" r r2 c))
       (_ (fuzz--pick '("remote(src, @1$1..@2$2)" "remote(src, @1$1..@>$>)"
-                       "remote(src, @I..@II)"))))))
+                       "remote(src, @I..@II)" "remote(src, A1..B2)"))))))
 
 (defconst fuzz--calc-templates
   '("%r+%r" "%r+%r" "%r*%r-%r" "%r" "%r" "vsum(%g)" "vsum(%g)" "vmean(%g)"
@@ -333,6 +334,7 @@ Return a plist with the buffer text and the settings to bind."
 | 7 | x | 1:15 |\n| 2 |  | 9 |\n\n")
                  (mapconcat #'identity lines "\n")
                  "\n#+TBLFM: " (mapconcat #'identity formulas "::") "\n")
+          :standard (fuzz--pick '(from from t nil))
           :create (fuzz--pick '(nil nil t))
           :cross (fuzz--pick '(t t t nil error))
           :iterate (fuzz--chance 25))))
@@ -365,6 +367,7 @@ deep the call stack of the engine is, return the symbol `depth'."
     (let ((org-table-formula-engine engine)
           (org-table-loeb-resolve-forward-references forward)
           (org-table-formula-create-columns (plist-get case :create))
+          (org-table-use-standard-references (plist-get case :standard))
           (org-table-relative-ref-may-cross-hline (plist-get case :cross))
           (inhibit-message t)
           (message-log-max nil)
@@ -527,11 +530,13 @@ to standard output."
 (ert-deftest test-org-table-loeb/fuzz-generator-coverage ()
   "The generator produces every kind of construct it is meant to."
   (let ((text (mapconcat (lambda (seed) (plist-get (fuzz--case seed) :text))
-                         (number-sequence 1 400) "")))
+                         (number-sequence 1 3000) "")))
     (dolist (re '("remote(" "@I" "@-I" "\\$<" "@>" "\\$-1" "@-1" "'(" ";N"
                   ";E" ";L" ";T" ";t" ";U" "f-1" "%\\.2f" "vsum(" "\\.\\."
                   "| # |" "| \\^ |" "| ! |" "| \\$ |" "|---" "\\$c[0-9]"
-                  "@[0-9]+\\$[0-9]+\\.\\.@" "@#" "\\$#" "^| h1 "))
+                  "@[0-9]+\\$[0-9]+\\.\\.@" "@#" "\\$#" "^| h1 "
+                  "[^(]B2" "remote(src, B2)" "remote(src, A1\\.\\.B2)"
+                  "\\$p[0-9]" "\\$u[0-9]" "floor(" ";U" "\\$>"))
       (should (string-match-p re text)))))
 
 (provide 'test-org-table-loeb-fuzz)
