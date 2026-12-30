@@ -10,15 +10,23 @@ specific to using this theorem in Emacs.
 
 * Features
 
-- *Automatic dependency resolution*: No need for multiple recalculation
-  passes—cells evaluate in the correct order automatically.
+- *Automatic dependency resolution*: a formula that reads a field computed
+  later gets the new value of that field, so one recalculation gives the table
+  that the classic engine only reaches by iterating.
 
-- *Explicit cycle detection*: Circular references are detected before evaluation
-  using [[https://en.wikipedia.org/wiki/Tarjan%27s_strongly_connected_components_algorithm][Tarjan's algorithm]], with clear error messages identifying the
-  problematic cells.
+- *Circular references*: found with [[https://en.wikipedia.org/wiki/Tarjan%27s_strongly_connected_components_algorithm][Tarjan's algorithm]].  By default their
+  fields are computed the way the classic engine computes them, one sweep per
+  recalculation, so =C-u C-u C-c *= converges to the same table.  Set
+  =org-table-loeb-allow-cycles= to nil to get an error naming the fields, or
+  run =M-x org-table-loeb-show-cycles=.
 
-- *Memoized evaluation*: Each cell's formula evaluates at most once, regardless
-  of how many other cells reference it.
+- *Memoized evaluation*: a field outside a cycle is evaluated once, and each
+  remote reference is looked up once per recalculation.
+
+- *Same formula language*: references, mode flags, Calc and Lisp evaluation,
+  durations and formatting follow =org-table-eval-formula= and reuse its
+  helpers.  See [[file:docs/parity/][docs/parity]] for the feature inventory and the intentional
+  differences.
 
 * Installation
 
@@ -37,8 +45,10 @@ Enable the Löb engine:
 
 Or toggle interactively with =M-x org-table-loeb-mode=.
 
-Once enabled, recalculating an entire table (=C-u C-c C-c= or =C-u C-c *=) uses
-the Löb engine. Single-cell recalculation continues to use the classic engine.
+=loeb= is the default value once the package is loaded.  Recalculating an
+entire table (=C-u C-c C-c= or =C-u C-c *=), and each pass of =C-u C-u C-c *=,
+uses the Löb engine.  Recalculating a single line continues to use the classic
+engine.
 
 To revert to the classic engine:
 
@@ -59,8 +69,8 @@ To revert to the classic engine:
 ,#+TBLFM: $4=vmean($2..$3)::@5$2=vmean(@2$2..@4$2)::@5$3=vmean(@2$3..@4$3)
 #+end_src
 
-With the Löb engine, all formulas resolve in a single pass with automatic
-dependency ordering.
+With the Löb engine, all formulas resolve in a single recalculation, whatever
+the order of their dependencies.
 
 * License
 

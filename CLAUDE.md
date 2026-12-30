@@ -4,277 +4,121 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-org-table-loeb is a **Löb-based lazy evaluation engine** for Org mode table formulas. It replaces Org's traditional iterative formula evaluation with a functional approach using the Löb fixed-point combinator, providing automatic dependency resolution, memoization via thunks, and explicit cycle detection via Tarjan's algorithm.
+org-table-loeb is a **Löb-based lazy evaluation engine** for Org mode table formulas. It replaces the whole-table pass of `org-table-recalculate` with a dependency-resolving evaluation built on the Löb fixed-point combinator, while keeping the formula language of the classic engine bit-for-bit: it follows `org-table-eval-formula` step by step and reuses its helper functions.
 
 This package is intended for inclusion in GNU Emacs as part of Org mode. See `ORG-NEWS` for the release notes entry.
 
+The classic engine is the oracle. Where the two engines differ, loeb changes, unless the difference is listed in `docs/parity/intentional-differences.md`.
+
 ## Development Commands
 
-### Byte Compilation
+All Emacs runs must be headless (`emacs -Q --batch`); never touch a running interactive session.
 
 ```bash
-emacs -batch -L . -f batch-byte-compile org-table-loeb.el
+O=/path/to/org-mode
+
+# Byte-compile, warnings are errors
+emacs -Q --batch -L $O/lisp -L . --eval '(setq byte-compile-error-on-warn t)' \
+      -f batch-byte-compile org-table-loeb.el
+
+# Unit and parity tests
+emacs -Q --batch -L $O/lisp -L $O/testing -L . -l org-test \
+      -l test-org-table-loeb -f ert-run-tests-batch-and-exit
+
+# Ihor Radchenko's differential harness (exit 1 on any divergence)
+emacs -Q --batch -L $O/lisp -L $O/testing -L . -l scripts/compare-loeb.el
 ```
 
-### Running Tests
-
-Tests require `org-test.el` from the Org mode repository:
-
-```bash
-# From Org mode source directory with org-test.el available
-emacs -batch -L /path/to/org-mode/lisp -L /path/to/org-mode/testing \
-      -L . -l org-test -l test-org-table-loeb \
-      -f ert-run-tests-batch-and-exit
-```
-
-Interactive testing:
-```elisp
-(load-file "test-org-table-loeb.el")
-(ert "test-org-table-loeb/")  ; Run all tests
-(ert "test-org-table-loeb/recalculate-mixed-ranges")  ; Run specific test
-```
+Remove `org-table-loeb.elc` after compiling, or tests load the stale file.
+`nix flake check` runs compile, checkdoc, indent, relint, tests and fuzz; lefthook runs it on commit together with `scripts/check-perf.sh`.
 
 ## Architecture
 
-### The Löb Combinator Core
-
-The central abstraction is `org-table-loeb--matrix*` which implements the Löb fixed-point combinator:
-
-1. Each table cell becomes a **closure** of type `(matrix -> value)`
-2. The `letrec` binding creates a self-referential matrix where each closure receives the **final result matrix** as input
-3. `thunk-delay` wraps each closure, providing lazy evaluation and automatic memoization
-4. When any cell is accessed via `thunk-force`, it computes once and caches
-
-This approach ensures each cell computes exactly once regardless of how many cells reference it.
-
-### Hybrid Evaluation Strategy
-
-The implementation uses a hybrid approach (documented in Commentary):
-
-1. **Parse** table and formulas into closure matrix
-2. **Build explicit dependency graph** for cycle detection before evaluation
-3. **Detect cycles** via Tarjan's strongly connected components algorithm
-4. **Apply Löb** for memoized evaluation within DAG regions
-5. (Reserved) Fall back to iteration for SCCs with convergent formulas
-
-### Formula Preprocessing Pipeline
-
-`org-table-loeb--preprocess-formula` implements a **six-stage ordered pipeline**:
-
-```
-Raw Formula
-    ↓
-[1] org-table-convert-refs-to-rc        A3, B1:C5 → @3$1, @1$2..@5$3
-    (if org-table-use-standard-references is set)
-    ↓
-[2] org-table-formula-substitute-names   $NAME, @NAME → $N, @N
-    ↓
-[3] org-table-loeb--expand-first-last-refs    @<, @>, $<, $> → @N, $N
-    ↓
-[4] org-table-loeb--expand-remote-refs   remote(table, ref) → value
-    ↓
-[5] org-table-loeb--expand-hline-refs    @I, @II, @-I → @N
-    ↓
-[6] org-table-loeb--expand-relative-refs    @0, @+N, @-N → @N
-    ↓
-Absolute @R$C References
-```
-
-**Order is critical**: Each stage assumes prior stages are complete. Key ordering constraints:
-
-1. **Excel refs first**: Must convert A3 → @3$1 before any other processing
-2. **Named fields before remote refs**: $NAME → $3 before remote refs so remote(table, $name) works correctly
-3. **First/last refs before remote refs**: @> → @5 before remote refs so remote(table, @>$1) works correctly
-4. **Remote refs before hline refs**: Resolve cross-table references to values before hline expansion
-5. **Hline expansion before relative refs**: `@-I` (hline before current row) must not be confused with `@-N` (N rows before current)
-
-### Row Mapping System
-
-**Problem**: Hlines exist in table structure but aren't data rows. Org's logical row numbers (used in formulas) skip hlines, but the matrix includes them.
-
-**Solution**: `org-table-loeb--build-row-map` creates a hash table mapping logical row numbers (1-based, as used in `@R$C` references) to matrix indices (0-based, including hline positions).
-
-This indirection is used by `org-table-loeb--get` to correctly access matrix positions when formulas reference cells.
-
-### Integration with org-table.el
-
-Integration uses **around advice** on `org-table-recalculate` rather than patching. This allows the package to work as a standalone add-on without modifying Org mode source.
-
-**Key components**:
-- `org-table-formula-engine`: Customization variable (`'classic` or `'loeb`)
-- `org-table-loeb--recalculate-advice`: Around advice that intercepts when loeb is enabled
-- `org-table-loeb-mode`: Interactive command to toggle the engine
-
-**When advice triggers**: The loeb engine is used when ALL conditions are met:
-1. `org-table-formula-engine` is `'loeb`
-2. `all` argument is non-nil (recalculate entire table)
-3. `all` is not `'iterate` or `'(16)` (which trigger iteration mode)
-
-Single-cell recalculation always uses the classic engine.
-
-**Advice registration**: Users must call `(org-table-loeb-install)` after loading to install the advice. Full setup:
-
-```elisp
-(require 'org-table-loeb)
-(org-table-loeb-install)
-(setq org-table-formula-engine 'loeb)  ; or use M-x org-table-loeb-mode
-```
-
-## Key Data Structures
-
-### Environment Alist (`env`)
-
-Passed through preprocessing and evaluation:
-
-| Key | Value | Purpose |
-|-----|-------|---------|
-| `:current-row` | integer | Current cell row (1-based logical) |
-| `:current-col` | integer | Current cell column (1-based) |
-| `:nrows` | integer | Total data rows (excluding hlines) |
-| `:ncols` | integer | Total columns |
-| `:hline-positions` | list | Logical row numbers where hlines occur |
-| `:row-map` | hash-table | Logical row → matrix index mapping |
-| `:special-rows` | hash-table/nil | Rows with special markers (`! $ ^ _ /`), skipped by column formulas |
-| `:recalc-rows` | hash-table/nil | Rows with `#` or `*` marks; when non-nil only these get column formulas |
-| `:preprocessed` | boolean | When t, skip duplicate name/first-last expansion in formula preprocessing |
-| `:cycle-cells` | hash-table/nil | Cells in SCCs during iteration mode; return initial values to break cycles |
-
-### Hline Range Semantics
-
-In ranges like `@I..@II`:
-- **Start** of range: First row **after** that hline (`+1`)
-- **End** of range: Last row **before** that hline (the hline position itself, no offset)
-
-This matches Org's semantics where `@I..@II` means "data rows between first and second hline".
-
-## Critical Function Relationships
-
-### Main Entry Point
+### Pipeline of one recalculation
 
 ```
 org-table-recalculate (advised)
-└── org-table-loeb--recalculate-advice    Around advice dispatcher
-    ├── org-table-analyze                  (Org's table metadata setup)
-    ├── org-table-loeb--iterate            Iterate until convergence (C-u C-u C-c *)
-    │   └── org-table-recalculate-loeb     (repeated with allow-cycles)
-    └── org-table-recalculate-loeb         Main loeb entry point
-        ├── org-table-get-stored-formulas         Get raw formulas from buffer
-        ├── org-table-loeb--preprocess-stored-formulas  LHS/RHS expansion
-        ├── org-table-loeb--compute-special-rows  Detect special row markers
-        ├── org-table-loeb--compute-recalc-rows   Detect # and * recalc marks
-        ├── org-table-loeb--maybe-create-columns  Pad table if formulas need more cols
-        └── org-table-loeb-recalculate            Core evaluation
-            ├── org-table-loeb--build-row-map         Create row indirection
-            ├── org-table-loeb--find-hline-positions  Locate separators
-            ├── org-table-loeb--build-deps            Build dependency graph
-            │   └── org-table-loeb--preprocess-formula  (for each formula target)
-            ├── org-table-loeb--detect-cycles         Tarjan's SCC
-            │   └── org-table-loeb--tarjan-scc
-            ├── org-table-loeb--make-cell-closure  Create per-cell evaluator
-            │   ├── org-table-loeb--make-calc-evaluator  (calc formulas)
-            │   └── org-table-loeb--make-lisp-evaluator  (formulas with ' prefix)
-            ├── org-table-loeb--matrix             Apply Löb and force all
-            │   └── org-table-loeb--matrix*        The Löb combinator
-            └── org-table-loeb--display-debug-log  Show debug info if enabled
+└── org-table-loeb--recalculate-advice     dispatch: loeb, ALL non-nil, not iterate
+    └── org-table-loeb--recalculate-table  buffer side: save field, shrunk columns, align, messages
+        ├── org-table-loeb--table-at-point     org-table-to-lisp -> table struct (vector of lines)
+        ├── org-table-loeb--plan               what classic would compute, in classic order
+        │   ├── org-table-loeb--parse-formula      mode string -> spec struct
+        │   ├── org-table-loeb--expand-lhs         range/row targets
+        │   └── org-table-loeb--column-lines       header / marked-line rules
+        ├── org-table-loeb--compute            dependency graph, SCCs, loeb, forcing
+        │   ├── org-table-loeb--substitute         references -> values (through a getter)
+        │   │   ├── org-table-loeb--range              org-table-get-range on the struct
+        │   │   └── org-table-loeb--remote             cached org-table-get-remote-range
+        │   ├── org-table-loeb--tarjan-scc         iterative Tarjan, topological order
+        │   ├── org-table-loeb--loeb               the combinator
+        │   └── org-table-loeb--evaluate           Calc / Lisp, durations, format
+        └── org-table-loeb--store              write results with org-table-justify-field-maybe
 ```
 
-### Two Evaluation Modes
+`org-table-iterate` is not reimplemented: with ALL = `iterate` or `(16)` the advice calls the original function, whose loop calls `(org-table-recalculate 'all)` and so comes back through the advice once per pass.
 
-**Calc formulas** (default): Processed by `calc-eval` after reference substitution. Ranges become Calc vectors like `[10, 20, 30]`.
+`org-table-loeb-recalculate` (TABLE FORMULAS-ALIST) is the buffer-free entry point; it binds the `org-table-analyze` variables from the list with `org-table-loeb--analyze-lisp`.
 
-**Lisp formulas** (prefix `'(`): Evaluated directly via `eval`. Support `@#` (current row) and `$#` (current column) special variables.
+### The plan
 
-## Extension Points
+`org-table-loeb--plan` mirrors the first half of `org-table-recalculate`: formulas sorted by `string<` of the target, names and first/last references substituted, column formulas applied line by line (header and recalc-mark rules), then field formulas, with the same errors (`Can't assign to hline relative reference`, `Several field/range formulas try to set`, column creation policy). It returns `(LINE COLUMN SPEC)` entries in **classic order**; that order is the reference for everything else. An error which classic would signal midway is kept as a trailing `(error . DATA)` entry, so that fields computed before it are still stored.
 
-### Adding New Special References
+### Substitution through a getter
 
-1. Create expansion function in preprocessing section
-2. Insert in `org-table-loeb--preprocess-formula` pipeline at correct position
-3. Update `org-table-loeb--parse-refs` if refs can appear in formula targets
-4. Add tests covering the new syntax
+`org-table-loeb--substitute` is the substitution half of `org-table-eval-formula` (`@#`/`$#`, remote references, complex ranges, `$a..$b` ranges, same-row fields, in that order) with `org-table-make-reference` doing the value conversion. Fields are read through a `get` function and line lengths through `len`. The same code runs twice:
 
-### Phase 2 Features (Implemented)
+1. **Analysis**: `get` returns the current text and records which formula fields were read. That is the dependency graph. No separate reference parser exists, so the graph cannot disagree with evaluation.
+2. **Evaluation**: `get` forces the thunk of the field read.
 
-The following advanced features are now supported:
+A formula that reads no other formula field keeps its substituted text from the analysis (`cache`).
 
-**Excel-style References (A3, B1:C5)**
-- Controlled by `org-table-use-standard-references` variable
-- Converted to @R$C format via `org-table-convert-refs-to-rc` (from org-table.el)
-- Happens first in preprocessing pipeline before any other expansions
+### What a read returns
 
-**Named Fields ($NAME, @NAME)**
-- Uses `org-table-column-names` and `org-table-local-parameters` populated by `org-table-analyze`
-- Substituted via `org-table-formula-substitute-names` (from org-table.el)
-- Column names from rows marked with `!`
-- Local parameters from rows marked with `$`
-- Named fields from rows marked with `_` or `^`
+Inside the closure of field X, reading field Y gives:
 
-**Remote References (remote(tablename, ref))**
-- Implemented via `org-table-loeb--expand-remote-refs`
-- Uses `org-table-get-remote-range` (from org-table.el) to resolve cross-table references
-- Errors are caught and returned as #ERROR: messages
-- Resolved early in pipeline (before name substitution) to handle remote named fields
+| Y is | value |
+|------|-------|
+| not a formula target | its text |
+| X itself | the text before X's formula (self-reference) |
+| in X's cycle and later in classic order | its old text |
+| later in classic order, and `org-table-loeb-resolve-forward-references` is nil | its old text |
+| anything else | `thunk-force`, the new value |
 
-### Adding Evaluation Backends
+Thunks are forced SCC by SCC in Tarjan order, and inside an SCC in classic order. A field that is the target of several formulas (e.g. `$<<` and `$>` naming one column) applies them in sequence.
 
-Replace or wrap `org-table-loeb--make-calc-evaluator` to support alternative backends (e.g., Maxima, Python). The closure interface `(matrix -> value-string)` must be preserved.
+Columns created by formulas do not exist for formulas that come earlier in classic order (`born`, `length-at`).
 
-### Iteration/Convergence Mode
+### Results
 
-Implemented via `org-table-loeb--iterate`. Triggered by `C-u C-u C-c *` (or `all = 'iterate`). When cycles exist, `org-table-loeb--allow-cycles` is bound to t, causing SCC cells to return their initial values (breaking the cycle). The table is recalculated repeatedly until the buffer content stabilizes or the iteration limit (default 10) is reached.
+Values are normalized (`org-table-loeb--normalize`: newlines removed, trimmed) before other formulas read them, as classic reads them back from the buffer. A result containing `|` would change the table structure when stored; such a table is handed to the classic engine before anything is written.
 
-### Recalc Marks
+## Key Data Structures
 
-When any row's first cell contains a special marker (`! $ ^ _ # *`), the table enters "marked mode". In this mode, column formulas only apply to rows with `#` or `*` in the first cell. Detected by `org-table-loeb--compute-recalc-rows` and enforced in both `--build-deps` and `--make-cell-closure`.
+- `org-table-loeb--table`: `lines` (vector indexed by table line; `hline` or vector of field strings), `dline-numbers`, `remote-cache`, `goto` (move point to a field, for Lisp formulas), `line-count`, `lengths`.
+- `org-table-loeb--spec`: parsed formula: `body`, `orig`, `format`, `calc-modes`, `numbers`, `keep-empty`, `lispp` (`t` or `literal`), `duration`, `duration-format`.
+- Field index in `--compute`: `line * width + column - 1`.
 
-### Formula Debug Mode
+Line indices are table-relative buffer lines (as in `org-table-dlines`), so `org-table--descriptor-line` and `org-table-line-to-dline` are used unchanged.
 
-When `org-table-formula-debug` is non-nil, both evaluators (`--make-calc-evaluator` and `--make-lisp-evaluator`) push debug entries to `org-table-loeb--debug-log` during evaluation. After evaluation completes, `org-table-loeb--display-debug-log` shows each entry in `*Substitution History*` with y-or-n prompting, matching the classic engine's behavior.
+## User Options
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `org-table-formula-engine` | `loeb` | `loeb` or `classic` |
+| `org-table-loeb-resolve-forward-references` | `t` | nil reproduces one classic pass exactly |
+| `org-table-loeb-allow-cycles` | `t` | nil signals a `user-error` naming the cycle |
+
+Every `defcustom` carries `:package-version` and `:safe`.
 
 ## Testing Patterns
 
-### Test Categories
+- `test-org-table-loeb--compare-engines TEXT &optional ALL` runs both engines on a buffer and compares buffer text, error, and (when iterating) the final message.
+- To pin loeb to classic single-pass output where forward references exist, bind `org-table-loeb-resolve-forward-references` to nil.
+- Buffer-free tests call `org-table-loeb-recalculate` with a list table.
+- Cycle errors: bind `org-table-loeb-allow-cycles` to nil and use `should-error ... :type 'user-error`.
+- New behaviour gets a row in `docs/parity/feature-inventory.md` naming its test.
 
-1. **Loeb Core** (`test-org-table-loeb/matrix-*`): Verify combinator with hand-crafted closures
-2. **Dependency Parsing** (`test-org-table-loeb/parse-refs-*`, `detect-cycles-*`): Reference extraction and Tarjan
-3. **Formula Parsing** (`test-org-table-loeb/parse-formulas`): TBLFM line parsing
-4. **Integration** (`test-org-table-loeb/recalculate-*`): Full table recalculation scenarios
-5. **Parity** (`test-org-table-loeb/parity-*`): Compare loeb vs classic engine output on identical tables
-6. **Special Rows** (`test-org-table-loeb/special-row-*`, `recalc-marks-*`): Row marker handling
-7. **Debug** (`test-org-table-loeb/debug-*`): Formula debug log collection
-
-### Testing Closures Directly
-
-For unit testing the Löb combinator, create closures that reference each other:
-
-```elisp
-(let* ((row-map (make-hash-table :test 'equal))
-       (matrix (list (list (lambda (_) "10")
-                           (lambda (m) (org-table-loeb--get 1 1 m row-map))))))
-  (puthash 1 0 row-map)
-  (org-table-loeb--matrix matrix))
-```
-
-### Testing Cycle Detection
-
-Use `should-error` with `:type 'user-error`:
-
-```elisp
-(should-error
- (org-table-loeb-recalculate table circular-formulas)
- :type 'user-error)
-```
-
-### Testing Special References
-
-Create realistic tables with hlines and verify both formula expansion and final values:
-
-```elisp
-(let* ((table '(("Header") hline ("10") ("20") hline ("Sum" "")))
-       (formulas '(("@4$2" . "vsum(@I$1..@II$1)")))
-       (result (org-table-loeb-recalculate table formulas)))
-  (should (equal (nth 1 (nth 5 result)) "30")))
-```
+Probing classic behaviour: run each case in its own `emacs -Q --batch` under `timeout -s KILL`; classic loops forever on some inputs (a field whose text is a reference, `@II` naming the trailing hline).
 
 ## Task Master AI Instructions
 **Import Task Master's development workflow commands and guidelines, treat as if import is in the main CLAUDE.md file.**

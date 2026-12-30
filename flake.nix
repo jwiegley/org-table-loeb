@@ -140,7 +140,7 @@
               ${src}/org-table-loeb.el
           '';
 
-          # Full ERT test suite (148 tests)
+          # Full ERT test suite
           tests = mkEmacsCheck "tests" ''
             emacs -Q --batch \
               -L ${src} -L ${orgLisp} -L ${orgTest} \
